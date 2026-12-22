@@ -46,13 +46,16 @@ privacy of sites the browser visits during a task (they see a normal private-bro
   CI requires both pass reports. They inspect files, not run-time behaviour.
 - **[done]** Upstream merges: features the fork doesn't ship stay in the source tree but out of the
   build, on one exclusion list; since 1.0.23 these are text-to-speech, speech recognition,
-  dictation, the XR language teacher and AICore. The APK check fails if a class compiled from one of
+  dictation, the XR language teacher and AICore, and since 1.0.25 Decision Lab and Photo Check.
+  Upstream's deep links are not in the manifest. The APK check fails if a class compiled from one of
   their files (by package and source-file name), any non-stand-in class in their packages, one of
   their assets, or any reference to the platform's speech classes is in the APK. It recognizes
   files by name, not content. Recipe: `docs/UPSTREAM_SYNC.md`.
 - **[done]** Skill WebViews: no network unless the owner turns on a skill's "Allow network"
   switch, no access to app-private files, no WebRTC, camera and microphone denied, model-chosen
-  script and page names confined to the skill's folder.
+  script and page names confined to the skill's folder. Since 1.0.25 (upstream) each imported skill
+  has its own web origin and folder, its secrets belong to that installation and are deleted with
+  it, and a skill can't take a built-in skill's name.
 - **[done]** MCP servers: only enabled ones, only while Agent Chat is visible.
 - **[done]** The Hugging Face token is sent only to Hugging Face hosts; secret fields are masked
   and never shown or logged.
@@ -94,7 +97,8 @@ privacy of sites the browser visits during a task (they see a normal private-bro
 ### Agent: what the model can do
 - **[done, interim]** In the existing tiles, calendar, contacts, messaging and network-capable
   tool calls ask for confirmation every time, and an Agent Chat intent runs only while an enabled
-  skill offers it. Phase 4's policy engine replaces this.
+  built-in skill offers it. Upstream's own prompts (1.0.25) come on top: before any imported skill or
+  skill with a secret runs, with a warning once calendar data is in the conversation. Phase 4's policy engine replaces this.
 - **[done]** The model gets a small fixed tool set (tap, type_text, scroll, back, home,
   open_app, open_url, note, save_result, finish). No tool can change policy, the allowlist,
   locks or settings of this app.
@@ -167,6 +171,11 @@ privacy of sites the browser visits during a task (they see a normal private-bro
 - **[P3]** The last 10 runs are kept in app-private storage with a clear button; nothing is saved
   automatically to shared storage; export goes through the system file picker.
 
+- **[done, upstream 1.0.25]** Chats, the Hugging Face token, skill secrets and MCP logins
+  (`user_data.pb`) are encrypted with a key in the phone's keystore, from the first time the file is
+  written. An older build can't read the encrypted file (`docs/DECISIONS.md`, "Upstream sync
+  1.0.25").
+
 ## Known residual risks
 
 - A page can still steer the model within what policy allows (for example, which search result
@@ -185,6 +194,8 @@ privacy of sites the browser visits during a task (they see a normal private-bro
   could leave a process behind that reads it. A separate signing job that runs no repository code
   would close that; the main build branch's older workflow is weaker still (it gives the passwords
   to the whole Gradle build).
+- LiteRT-LM 0.21.0 contains a model downloader (`ModelSync`) that nothing calls. A test proves no
+  class names it; code that looked it up by a computed name would get past that test.
 - The native-library rules read strings, not code: a library could build a host name or URL from
   pieces, or reach the network through code paths with no tell-tale string. MediaPipe and
   LiteRT-LM stay pinned for this reason, and the phone test with PCAPdroid remains the run-time

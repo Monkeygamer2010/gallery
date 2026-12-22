@@ -20,9 +20,9 @@ Full decisions: `docs/DECISIONS.md`. Phase log: `docs/LEARNINGS.md`. Traffic: `d
 - New code goes in `com.google.ai.edge.gallery.phoneagent` (app/src/main/java/.../phoneagent).
 - Upstream files: small appended blocks only. No Kotlin package rename.
 - Keep LICENSE and upstream headers; new files get an Apache-2.0 header.
-- `versionName` = upstream tag + `-phoneagent.N` (now `1.0.23-phoneagent.1`); `versionCode` stays 46
-  so builds of every branch install over each other. Keep the pinned LiteRT-LM (0.18.0) unless a
-  change is required, and MediaPipe pinned (tasks-vision 1.0.0, tasks-retrieval 1.1.0: 1.2.0's
+- `versionName` = upstream tag + `-phoneagent.N` (now `1.0.25-phoneagent.1`); `versionCode` stays 46
+  so builds of every branch install over each other. Keep LiteRT-LM at 0.21.0 (not
+  0.20.x: it pulls in Play services) unless a change is required, and MediaPipe pinned (tasks-vision 1.0.0, tasks-retrieval 1.1.0: 1.2.0's
   native library has a Clearcut uploader) until a newer version passes the native rules.
 - Upstream features we don't ship stay in the tree, out of the build: one exclusion list
   (`app/phoneagent-excluded-sources.txt`) plus inert stand-ins (`app/src/phoneagentStandins`).
@@ -42,7 +42,7 @@ export ANDROID_HOME=/opt/android-sdk     # cloud VM; see below if missing
 ./gradlew assembleCi                     # ".dev" CI build (signed from env, else debug key)
 ```
 SDK missing? Install command-line tools from dl.google.com into `$ANDROID_HOME/cmdline-tools/latest`,
-then `sdkmanager "platforms;android-37.0" "build-tools;37.0.0"` and accept licenses. Write
+then `sdkmanager "platforms;android-37.1" "build-tools;37.0.0"` and accept licenses. Write
 `sdk.dir=...` to `Android/src/local.properties` (gitignored). If a host is blocked, stop and report
 the domain. Maven Central sometimes returns HTTP 429: retry after a short wait.
 The cloud VM has 16 GB and no swap: run one Gradle build at a time, with `--max-workers=2` when
@@ -55,11 +55,11 @@ building more than one variant, and `./gradlew --stop` before switching worktree
 ## CI
 - `.github/workflows/build-apk.yml`: on push to `claude/phone-agent**` and `upstream-sync-**`, runs
   the rule tests, the guard, unit tests and `assembleCi`, then publishes the APK to a rolling
-  pre-release: `phoneagent-ci` for `claude/phone-agent-ik31nz` only, `phoneagent-ci-sync` for any
-  other branch.
+  pre-release: `phoneagent-ci` for `claude/phone-agent-ik31nz` only, `phoneagent-ci-next` for
+  `upstream-sync-1.0.25`, `phoneagent-ci-sync` for any other branch.
   Pushes that change only `docs/` or Markdown outside `Android/src` skip it.
 - Signing secrets are set (KEYSTORE_B64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD): one key signs
-  both pre-releases, certificate SHA-256 `9A:A9:…:5E:D5:57` (pinned as `RELEASE_CERT_SHA256` in the
+  every pre-release, certificate SHA-256 `9A:A9:…:5E:D5:57` (pinned as `RELEASE_CERT_SHA256` in the
   workflow). In the sync branch's workflow only the signing step has them (on the same runner as
   the build); the older workflow on `claude/phone-agent-ik31nz` still gives them to the whole
   Gradle step, so never re-run its runs and don't push there before it gets the new workflow.

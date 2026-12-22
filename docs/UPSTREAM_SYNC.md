@@ -2,28 +2,32 @@
 
 How to merge a new google-ai-edge/gallery release into PhoneAgent as its own pass, so that any
 change in behaviour afterwards can be traced to the merge. Decisions behind each step:
-`docs/DECISIONS.md`, "Upstream sync 1.0.23". Phase log: `docs/LEARNINGS.md`.
+`docs/DECISIONS.md`, "Upstream sync 1.0.23" and "Upstream sync 1.0.25". Phase log: `docs/LEARNINGS.md`.
 
 ## Last sync
 
 | | |
 |---|---|
-| Upstream tag | `1.0.23` (commit `9cb31cf`, 2026-11-04) |
-| Old upstream base | `8f5f2a0` (2026-10-13), the base of `claude/phone-agent-ik31nz` |
-| Upstream commits merged | 104 |
-| Fork base | `claude/phone-agent-ik31nz` at `87e2f2e` |
-| Branch | `upstream-sync-1.0.23`; merge commit `76aea47` (a real merge, two parents) |
-| versionName / versionCode | `1.0.23-phoneagent.1` / `46` |
-| LiteRT-LM | `0.18.0` (unchanged; upstream uses 0.18.1, which the merged code does not need) |
-| MediaPipe | `tasks-vision` 1.0.0, `tasks-retrieval` 1.1.0 (pinned; upstream 1.2.0 ships a native Clearcut uploader) |
-| Not taken | upstream `main` past the tag (31 commits on 2026-11-17, untagged, heading to 1.0.24) |
+| Upstream | tag `1.0.25` (`f5f3ba33`), then `main` at `8f9a716` (2026-12-17), the newest commit |
+| Old upstream base | `9cb31cf` (tag `1.0.23`) |
+| Upstream commits merged | 124 to the tag, 2 after it |
+| Fork base | `upstream-sync-1.0.23` at `65c67f8` |
+| Branch | `upstream-sync-1.0.25`; merge commits `d7abf1c` and `c28b9cf` (real merges, two parents) |
+| versionName / versionCode | `1.0.25-phoneagent.1` / `46` |
+| LiteRT-LM | `0.21.0`, as upstream (`0.18.0` in the first merge; the tag's 0.20.1 pulls in Play services) |
+| MediaPipe | `tasks-vision` 1.0.0, `tasks-retrieval` 1.1.0 (pinned; upstream 1.2.x ships a native Clearcut uploader) |
+| Not taken | nothing: upstream had no newer commit |
+
+The sync before it: tag `1.0.23` (`9cb31cf`), 104 commits, merge commit `76aea47`.
 
 ## Rules for a sync pass
 
 - Merge a **tag**, not upstream `main`. A newer tag is taken only if its extra commits add no
   library, host, permission or telemetry event; otherwise take the older tag and report what is
-  newer.
-- New branch `upstream-sync-<tag>` from the main build branch. A real merge commit: no rebase, no
+  newer. Commits past the tag are merged only when the owner asks (1.0.25 did, for LiteRT-LM
+  0.21.0), as a second merge commit after the tag's merge passes its checks.
+- New branch `upstream-sync-<tag>` from the main build branch, or from the last sync branch while that
+  one is not merged yet. A real merge commit: no rebase, no
   squash, no force-push, no tags. Push after every commit. The main build branch is not touched
   until the owner says so.
 - No new features, no agent changes. The privacy guard is never loosened.
@@ -34,6 +38,8 @@ change in behaviour afterwards can be traced to the merge. Decisions behind each
   `tasksRetrieval` in `gradle/libs.versions.toml`) moves only after the newer version's native
   libraries, in every ABI, pass the APK check's native rules with no new allowlist entry, or with
   entries the owner approves. A library's Java side being clean says nothing about its native side.
+  LiteRT-LM moves on the same terms, and `EngineApiTest` must still pass: nothing calls
+  `ModelSync`, and tool calls are constrained only when a caller asks.
 
 ## Signing
 
@@ -61,7 +67,7 @@ git diff <tag> upstream/main -- Android/src/gradle/libs.versions.toml Android/sr
   Android/src/app/src/main/AndroidManifest.xml  # new libraries or permissions past the tag?
 git diff --stat <old-base> <tag> -- .github/    # upstream workflow changes (must stay off)
 
-git switch -c upstream-sync-<tag> origin/claude/phone-agent-ik31nz
+git switch -c upstream-sync-<tag> <newest fork branch>   # 1.0.25 started from upstream-sync-1.0.23
 git merge-tree --write-tree HEAD <tag>          # preview the conflicts
 git merge --no-ff --no-commit <tag>             # resolve, then commit the merge and push
 ```
@@ -89,7 +95,7 @@ The app is compiled from a filtered copy of `src/main/java` and `src/main/assets
 (`phoneagentFilterSources` in `app/build.gradle.kts`), because KSP (Hilt, Moshi) has no way to
 exclude a source file from a source folder.
 
-Out of the build since 1.0.23:
+Out of the build (the last two rows since 1.0.25, the others since 1.0.23):
 
 | Feature | Excluded | Why |
 |---|---|---|
@@ -98,6 +104,8 @@ Out of the build since 1.0.23:
 | Read aloud, dictation, voice settings, speech model cards | `ui/common/tts/**`, `ui/common/asr/**`, `ui/common/SpeechEngineErrorDialog.kt`, seven files in `ui/modelmanager/` | the screens of the above |
 | Multi-model selection screen | `ui/modelmanager/TaskModelSelectionViewModel.kt`, `ui/modelmanager/SectionedModelSelectionScreen.kt` | only the XR teacher uses it |
 | AICore runtime | `runtime/aicore/**` | ML Kit GenAI prompt API and Play services; removed in Phase 0 |
+| Decision Lab, Photo Check | `customtasks/decisionlab/**`, `customtasks/photocheck/**`, `assets/photocheck/**` | MediaPipe `tasks-decision` 1.2.3, ML Kit GenAI decision, a model from `storage.googleapis.com` |
+| `schedule-notification` skill | `assets/skills/schedule-notification/**` | scheduled notifications were removed in Phase 0 |
 
 **Stand-ins.** The rest of upstream's code still refers to some excluded types and functions.
 `Android/src/app/src/phoneagentStandins/java` holds inert declarations with the same
@@ -149,18 +157,18 @@ classes it uses.
 
 Every edit in an upstream file is a small block marked `PhoneAgent fork:`. Fork-owned code lives in
 `com.google.ai.edge.gallery.phoneagent`, `build-logic`, `telemetry-stub` and `phoneagentStandins`.
-After the 1.0.23 merge these upstream files carry fork edits (lines added / removed against the
-tag, `git diff --numstat 1.0.23 HEAD`):
+After the 1.0.25 sync these upstream files carry fork edits (lines added / removed against
+upstream, `git diff --numstat 8f9a716 HEAD`):
 
-- Build: `app/build.gradle.kts` (+101/-21: ci build type, signing, privacy guard, exclusion
-  wiring, removed dependencies), `gradle/libs.versions.toml` (+12/-29), `settings.gradle.kts`,
+- Build: `app/build.gradle.kts` (+137/-23: ci build type, signing, privacy guard, exclusion
+  wiring, the engine jar for unit tests, removed dependencies), `gradle/libs.versions.toml` (+18/-34), `settings.gradle.kts`,
   `build.gradle.kts`, `gradle.properties`, `.gitignore`.
-- Manifest and resources: `AndroidManifest.xml` (+104/-82), `res/values/strings.xml`,
+- Manifest and resources: `AndroidManifest.xml` (+112/-104), `res/values/strings.xml`,
   `themes.xml` (day and night), `res/xml/data_extraction_rules.xml`; fork-only resources
   `phoneagent_*`.
 - App shell: `Analytics.kt`, `GalleryApplication.kt`, `MainActivity.kt`, `GalleryAppTopBar.kt`,
   `intents/IntentHandler.kt`, `di/AppModule.kt`, `runtime/ModelHelperExt.kt`.
-- Model manager and downloads: `ui/modelmanager/ModelManagerViewModel.kt` (+39/-42; the audit
+- Model manager and downloads: `ui/modelmanager/ModelManagerViewModel.kt` (+50/-45; the audit
   fixes add `forgetLicenceRefusal`), `ui/modelmanager/GlobalModelManager.kt`,
   `data/DownloadRepository.kt`, `data/ModelUtils.kt`, `worker/DownloadWorker.kt` (protected file
   names for archives), `worker/DownloadSlowConnectionDetector.kt`, `worker/DownloadZipExtractor.kt`
@@ -174,19 +182,24 @@ tag, `git diff --numstat 1.0.23 HEAD`):
   `ui/common/chat/ChatMessage.kt`, `ui/common/chat/MessageBodyWebview.kt`,
   `ui/common/GalleryWebView.kt`, `ui/common/MarkdownText.kt`, `ui/llmchat/LlmChatModelHelper.kt`.
 - Agent Chat, skills and tools: `customtasks/agentchat/` (nine files), `skills/SkillManager.kt`,
-  `skills/SkillExtensions.kt`, `tools/RunJsTool.kt`, `tools/RunIntentTool.kt`, `tools/RunMcpTool.kt`,
-  `tools/ToolAction.kt`, five built-in skill pages under `assets/skills/`.
+  `tools/RunJsTool.kt`, `tools/RunIntentTool.kt`, `tools/RunMcpTool.kt`, `tools/ToolAction.kt`,
+  `tools/SensitiveDataGuard.kt` (a read our prompt already allowed), three built-in skill pages under
+  `assets/skills/`. Upstream now does what our edits to `SkillExtensions.kt` and to the Wikipedia
+  skills' pages did, so those are upstream's again.
+- `ui/common/ConfigDialog.kt`: the button that opens Google's text-to-speech installer does nothing.
 - Other tasks: `customtasks/mobileactions/` (three files), `customtasks/tinygarden/TinyGardenScreen.kt`,
   `services/photolibrary/PhotoLibraryService.kt`.
 - Deleted in Phase 0 and still deleted: `FcmMessagingService.kt`, `notifications/*`,
-  `ui/notifications/NotificationsScreen.kt`, `assets/skills/schedule-notification/`. Upstream did
-  not change them up to 1.0.23; if it does, consider moving them to the exclusion list instead.
+  `ui/notifications/NotificationsScreen.kt`. If upstream changes one of them, move it to the
+  exclusion list instead, as 1.0.25 did with the `schedule-notification` skill.
 - Workflows: `build-apk.yml` is the fork's; upstream's `build_android.yaml` and `static.yml` are
-  manual-only (`workflow_dispatch`).
+  manual-only (`workflow_dispatch`); its `ddp_benchmark.yaml` (runs a benchmark on rented phones) is
+  deleted.
 
 ## Hard conflicts to expect
 
-Each was resolved in 1.0.23 as recorded in `docs/DECISIONS.md`; the same files will conflict again:
+Each was resolved in 1.0.23 and 1.0.25 as recorded in `docs/DECISIONS.md`; the same files will
+conflict again:
 
 - `ui/modelmanager/ModelManagerViewModel.kt`: our blocks (lazy login service, one engine at a time,
   offline model list, skipped runtimes and speech models, no resume at startup) inside upstream's
@@ -195,9 +208,27 @@ Each was resolved in 1.0.23 as recorded in `docs/DECISIONS.md`; the same files w
   upstream's downloader.
 - Moved or deleted upstream files we had edited (1.0.23: `HoldToDictateViewModel.kt`, moved to
   `ui/common/asr/`; `runtime/aicore/AICoreModelHelper.kt`, deleted by us).
+- `tools/Run*.kt`, `customtasks/agentchat/AgentChatScreen.kt`, `ui/common/GalleryWebView.kt` and the
+  skill pages: upstream now has its own prompts, path checks and skill isolation. Keep both sides:
+  ours first, on every call, then upstream's. `AgentToolConfirmationTest` runs the real tools.
 - `Analytics.kt`: upstream's wrapper keeps growing; its delegate must stay the no-op type.
 - `gradle/libs.versions.toml`, `app/build.gradle.kts`, `AndroidManifest.xml`: upstream adds
   libraries, plugins, permissions and `<queries>` entries here.
+
+## Pitfalls met in the 1.0.25 pass
+
+- **A new engine version can bring Play services in through its dependencies.** LiteRT-LM 0.20.1
+  did (`litert-api` 2.4.1); 0.21.0 doesn't. Read the `.pom` files before choosing a version.
+- **The engine's classes are compiled for a newer Java** than the JDK that runs the unit tests
+  (Java 25 against 21). The build lowers the version number in a copy for tests only.
+- **Every new engine build carries new strings** that the native rule stops on, at least the build
+  machine's name. Show them to the owner before adding an entry.
+- **A test that calls upstream code may hit an Android stub that returns null** (`Uri.encode`). The
+  tests have their own small `android.net.Uri`.
+- **A push cancels the branch's running CI build**, and then its APK is never published. Wait for a
+  build whose APK is needed.
+- **New speech code arrives in shared files.** 1.0.25 needed more stand-ins (`finishAndSend`,
+  `SystemSpeechLanguageSupport`, `SystemTtsOfflineLocales`, `candidatesFor`).
 
 ## Pitfalls met in the 1.0.23 pass
 

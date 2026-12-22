@@ -28,8 +28,8 @@ it by editing this file.
 - New code lives under `com.google.ai.edge.gallery.phoneagent`. No Kotlin package rename.
 - Upstream files get small, appended blocks only. Rename touches only applicationId, label and
   icon (plus the visible title strings).
-- `versionName` is the upstream tag plus a PhoneAgent suffix (`1.0.23-phoneagent.1` since the
-  1.0.23 sync), never the plain tag. Keep the pinned LiteRT-LM version (0.18.0) unless a change is
+- `versionName` is the upstream tag plus a PhoneAgent suffix (`1.0.25-phoneagent.1` since the
+  1.0.25 sync), never the plain tag. Keep the pinned LiteRT-LM version (0.21.0) unless a change is
   required.
 - Upstream features the fork doesn't ship stay in the tree at upstream's paths but out of the
   build: one exclusion list (`Android/src/app/phoneagent-excluded-sources.txt`) and inert
@@ -159,7 +159,8 @@ it by editing this file.
   and hand the owner on-device checklists.
 - `.github/workflows/build-apk.yml` builds on push to `claude/phone-agent**` and
   `upstream-sync-**` and publishes the APK to a rolling pre-release: `phoneagent-ci` for the main
-  build branch (`claude/phone-agent-ik31nz`) only, `phoneagent-ci-sync` for every other branch.
+  build branch (`claude/phone-agent-ik31nz`) only, `phoneagent-ci-next` for `upstream-sync-1.0.25`,
+  `phoneagent-ci-sync` for every other branch.
   Build type `ci` (applicationIdSuffix `.dev`) is signed with the owner's key from the repository
   secrets `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (set 2026-11-17; see
   "Signing" below). A run without them still builds and tests, but publishes nothing.
@@ -565,6 +566,105 @@ paused state with Resume and Discard replaces our "(paused)" label and button).
   as before the merge).
 - The paused-download UI, the mobile-data confirmation, the no-connection message, the network
   monitor (connectivity callbacks during a download, no traffic of its own), upstream's home layout.
+
+## Upstream sync 1.0.25 (decisions and assumptions; change any by editing here)
+
+The owner asked for a second merge-only pass: tag `1.0.25`, then upstream `main` up to `8f9a716`
+for LiteRT-LM 0.21.0. No Phase 3, no agent changes, and the open audit findings are not fixed here.
+This pass replaces two older rules on the owner's word: the LiteRT-LM 0.18.0 pin, and "merge a tag,
+never upstream `main`".
+
+- **Merges:** `d7abf1c` (tag `1.0.25`, `f5f3ba33`, 124 commits, 27 conflicts) and a second merge of
+  `8f9a716` (2 commits, 1 conflict). Upstream has nothing newer. Two merges, so a problem can be
+  traced to the app code or to the engine.
+- **LiteRT-LM in two steps.** The tag's own version, 0.20.1, depends on `litert-api` 2.4.1, which
+  pulls in Google Play's AI delivery library (`com.google.android.play:ai-delivery`,
+  `asset-delivery`, `core-common`) and `play-services-basement`/`-tasks`. The guard refused it. The
+  first merge therefore keeps 0.18.0, against which the merged code compiles unchanged; 0.21.0's
+  `litert-api` 2.5.0 has dropped that dependency.
+- **Where both sides have a rule, both run.** Our confirmation comes first, on every call; then
+  upstream's new prompt where it covers more. Upstream's "allow for this conversation" never
+  replaces our per-call question.
+
+### Conflicts
+
+- **Tools** (`RunIntentTool`, `RunJsTool`, `RunMcpTool`). *Upstream:* a consent prompt before
+  calendar reads, before third-party skills and skills with secrets, a warning once calendar data is
+  in the conversation, intents only for enabled built-in skills, MCP tools named by server.
+  *Ours:* a confirmation on every side effect, network skill and MCP call; the skill network
+  switch; path checks; no logging of data. *Resolved:* both. After our OK for an intent, upstream's
+  prompt for the same call is skipped, but its "calendar data was read" mark is set, so its later
+  warnings still come.
+- **Skills** (`SkillExtensions`, `SkillManager`, `GalleryWebView`, the skill pages and sheets).
+  *Upstream:* each imported skill gets its own folder and web origin, secrets are kept per
+  installation, names that look like a built-in skill are refused, camera and microphone are
+  refused. *Ours:* no network unless switched on, no app-private files, path rules.
+  *Resolved:* upstream's isolation with our request filter in front (`SkillPaths`,
+  `SkillWebViewSandbox` now know the per-skill hosts).
+- **Agent Chat** (`AgentChatScreen.kt`): upstream's session skills and slash skills; our MCP
+  disconnect when the screen goes away and our confirmation dialog, which now also answers "no" when
+  the screen is closed under it.
+- **Model manager, downloads** (`ModelManagerViewModel`, `DownloadRepository`, `DownloadWorker`):
+  upstream's file with our blocks, as in 1.0.23. Upstream's wait for a model that is still being
+  cleaned up is kept, after our one-engine hook.
+- **Navigation** (`GalleryNavGraph`): upstream's deep-link routing is compiled, but only links from
+  inside the app reach it. There is no notifications route.
+- **Build files and manifest:** ours, plus upstream's two optional OpenCL library names, compileSdk
+  37.1, AGP 9.1.1 and the Compose BOM.
+- **`ddp_benchmark.yaml`** is deleted, as asked. Its instrumentation tests
+  (`app/src/androidTest/.../ddp/`) came along; they are not in the APK and CI doesn't run them.
+
+### Left out of the build
+
+- **Decision Lab and Photo Check** (`customtasks/decisionlab`, `customtasks/photocheck`): they need
+  MediaPipe `tasks-decision` 1.2.3 and ML Kit's decision API, and Photo Check downloads its
+  segmenter from `storage.googleapis.com`.
+- **Voice, XR, AICore:** as in 1.0.23, including upstream's new system-speech language support and
+  the button that opened Google's text-to-speech installer.
+- **`schedule-notification` skill:** upstream changed it, so it is now in the tree and on the
+  exclusion list instead of deleted.
+- **Deep links:** the `aiedgegallery://` scheme, the `developers.google.com/edge/gallery/open` link
+  filter and the two speech `<queries>` are not in the manifest. The APK check would refuse them.
+
+### LiteRT-LM 0.21.0
+
+- **Tool calls of the Phone Agent are unchanged.** "LLGuidance by default" replaces the engine's
+  older, closed grammar library, and either one works only in a conversation created while
+  `ExperimentalFlags.enableConversationConstrainedDecoding` is on. The default is off in 0.18.0 and
+  0.21.0, and Phone Agent never turns it on. The model writes its call freely, the engine parses it
+  (`automaticToolCalling = false`) and Phone Agent's code checks it. `EngineApiTest` fails if a
+  later version changes the default.
+- **Agent Chat, Mobile Actions and Tiny Garden** do turn it on, as upstream does, so their tool
+  calls are now shaped by LLGuidance. The old grammar library is gone from the engine, so this can't
+  be switched back.
+- **ModelSync** (downloads model updates over HTTP) is a class in the library that does nothing
+  until an app calls it. No class in the app or in any other library names it; `EngineApiTest` scans
+  for that. Its native half has no network functions and asks Java for every byte.
+- **Native libraries:** `liblitertlm_jni.so` no longer contains WebGPU and TensorFlow Lite and is
+  half the size; three new libraries come with it (`libLiteRt.so`, `libLiteRtClGlAccelerator.so`,
+  `liblitert_jni.so`). None imports a network function.
+- **Java 25 class files:** the engine's classes are compiled for Java 25. The APK build handles
+  that. Unit tests run on Java 21, so they get a copy of that one jar with the version number
+  lowered (`app/build.gradle.kts`).
+
+### User data and going back
+
+- **Encrypted user data.** `user_data.pb` (chats, the Hugging Face token, skill secrets, MCP
+  logins, system prompts) is read as before and written back encrypted, with a key in the phone's
+  keystore, the first time something in it changes.
+- **Custom skills** get an installation id on first load, and their secrets move to a key that
+  includes it. A custom skill whose name collides with a built-in one, or is invalid, is removed
+  with its secrets. What a skill's page saved in web storage starts empty, because its web address
+  changed.
+- **Models stay where they are.** Upstream's move to internal storage applies only to some Pixel 10
+  and 11 builds. The Gemma 4 entries of the list are identical, so downloads still match.
+- **Going back to an older build is not safe** once this build has saved a chat, token or secret:
+  the older build can't read the encrypted file and has no fallback, so chats, chat history and
+  token reads fail. Android allows the install (versionCode 46 on both), so nothing warns.
+  Installing this build again brings everything back. Clearing the app's storage also fixes it but
+  deletes the models.
+- An unreadable file is replaced by an empty one in the new build (upstream's choice), so a damaged
+  keystore would lose chats and tokens rather than crash.
 
 ## Signing (set up 2026-11-17)
 

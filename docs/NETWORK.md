@@ -17,6 +17,9 @@ no new host there. **Correction (audit, 2026-11-18):** that review missed native
 shipped (`tasks-vision` 1.0.0, `tasks-retrieval` 1.1.0), whose native libraries contain no
 uploader, and the APK check scans the strings of every native library (below). Whether 1.2.0's
 uploader actually sent anything was never measured; no build that shipped it was used for it.
+Upstream sync 1.0.25 (2026-12-22): Kotlin, assets, manifest, dependencies and native libraries
+compared with the previous build; no new host in the app. Upstream's new hosts belong to features
+that are not built (below).
 
 ## What the app connects to
 
@@ -44,6 +47,15 @@ Nothing else from the app's own process. In particular:
   XR language teacher (glasses). Their code stays in the source tree; the APK check proves none of
   it is in the APK. The 7 speech models of upstream's model list are not offered, so their "learn
   more" links (`developers.google.com`) are never shown.
+- **Not built (upstream 1.0.25):** Decision Lab and Photo Check (MediaPipe tasks-decision, ML Kit;
+  Photo Check would download a segmenter model from `storage.googleapis.com`), and upstream's deep
+  links: neither the `aiedgegallery://` scheme nor the `developers.google.com/edge/gallery/open` link
+  filter is in the manifest, so no web page or app can open a screen of PhoneAgent. EmbeddingGemma-2's
+  entry in the model list mentions Decision Lab; that is text.
+- **In the build, never called:** LiteRT-LM 0.21.0's `ModelSync`, which can fetch a newer model file
+  over HTTP (`java.net.HttpURLConnection`) from an address the calling app gives it. No class of the
+  app or of any library names it, and `EngineApiTest` fails if one ever does. Models change only
+  through row 1.
 - **Still in the build (on the phone only):** the chat microphone. AI Chat's and Agent Chat's
   **+** menu has **Record audio clip**, and the **Audio Scribe** tile records too; both record the
   microphone (`RECORD_AUDIO`) into memory and hand the clip to the on-device model, which can
@@ -70,6 +82,11 @@ Nothing else from the app's own process. In particular:
   classes, which the APK doesn't contain). This proves what is in the files, not what the code does
   at run time; the phone test below covers run time. LiteRT-LM and MediaPipe load GPU drivers by
   name (`dlopen`), which the check reports.
+- **LiteRT-LM 0.21.0's native libraries** (`liblitertlm_jni.so`, `libLiteRt.so`,
+  `libLiteRtClGlAccelerator.so`, `liblitert_jni.so`): no socket or DNS import, no Java networking
+  class. The APK check stops on 8 strings in them (3 build machine names, 2 TensorFlow Lite
+  documentation links, 3 names of TensorFlow Lite's telemetry hook) until the owner approves them;
+  the list and the reasons are in `docs/LEARNINGS.md`, "Upstream sync 1.0.25".
 - **WebView** (skills, Tiny Garden) runs with `android.webkit.WebView.MetricsOptOut=true` and
   `android.webkit.WebView.EnableSafeBrowsing=false`: no usage metrics, no Safe Browsing lookups.
 - `usesCleartextTraffic="false"`: plain `http://` is refused (an `http://` MCP server won't work).
@@ -88,7 +105,8 @@ JS skills run in WebViews sandboxed by `phoneagent/skills/SkillWebViewSandbox.kt
   local pages carry a Content-Security-Policy that refuses WebSockets, plain `http:` and form
   posts away from the page. The model is told when a skill tried to go online, so it can tell
   you which switch to turn on.
-- Always: WebRTC is removed from skill pages, service workers cannot load from the network,
+- Always: each imported skill has its own web origin, so one skill's page can't read what another
+  stored; WebRTC is removed from skill pages, service workers cannot load from the network,
   camera and microphone requests are denied, and script and page names chosen by the model or a
   skill cannot leave the skill's folder.
 - Skills loaded from a URL need **Allow network** to run at all, because their code is downloaded

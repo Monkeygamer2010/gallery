@@ -1488,3 +1488,123 @@ does; the idle network check.
 
 Wait for the owner's retest of the sync build; then the merge into `claude/phone-agent-ik31nz`
 (bringing the new workflow with it) and the open decisions.
+
+## Upstream sync 1.0.25 and LiteRT-LM 0.21.0 (2026-12-22)
+
+Merge only: no Phase 3, no agent changes, no features of our own, the open audit findings not fixed.
+Decisions, conflicts, what is left out, user data: `docs/DECISIONS.md`, "Upstream sync 1.0.25".
+Report: draft pull request #1.
+
+### What was merged
+
+- Branch `upstream-sync-1.0.25` from `upstream-sync-1.0.23` at `65c67f8`. `540d700`: this branch
+  publishes to its own pre-release, `phoneagent-ci-next`.
+- `d7abf1c`: tag `1.0.25` (`f5f3ba33`), 124 upstream commits, 27 conflicts, still on LiteRT-LM 0.18.0.
+- `c28b9cf`: upstream `main` at `8f9a716`, 2 commits, 1 conflict, LiteRT-LM 0.21.0. Nothing newer
+  upstream.
+
+### Privacy diff against the 1.0.23 sync APK
+
+- **Permissions, exported components, intent filters, `<queries>`:** identical. The manifest gained 26
+  optional native library names (`required="false"`): two OpenCL ones, the rest for MediaTek chips.
+- **Dependencies:** LiteRT-LM 0.18.0 → 0.21.0, new `litert-api`, `litert-gpu`, `litert-ynnpack` 2.5.0;
+  guava 33.3.1 → 33.5.0, failureaccess 1.0.2 → 1.0.3, j2objc-annotations 3.0.0 → 3.1, checker-qual
+  gone; Compose BOM 2026.12.00. MediaPipe unchanged. No forbidden dependency.
+- **Hosts:** none new in Kotlin, assets or dex that the app connects to.
+- **Native libraries:** no socket or DNS import. New strings below.
+
+### New native strings (waiting for the owner's decision)
+
+The APK check stops on these. Nothing was added to the allowlist, so CI is red on the second merge
+and `phoneagent-ci-next` keeps the first merge's APK until the owner decides. None of the four
+libraries can be left out: `liblitertlm_jni.so` doesn't load without `libLiteRt.so`.
+
+| Library (every ABI it ships) | String | What it is and why it looks safe |
+|---|---|---|
+| `libLiteRt.so` | `https://www.tensorflow.org/lite/guide/ops_custom` | Help link inside a TensorFlow Lite error message. The same link is already approved for the old `liblitertlm_jni.so`, where this code used to live |
+| `libLiteRt.so` | `https://www.tensorflow.org/lite/guide/ops_select` | Same |
+| `libLiteRt.so` | `liub24.prod.google.com` | Name of the Google computer that built the file, left in a build path |
+| `liblitert_jni.so` | `liub24.prod.google.com` | Same |
+| `liblitertlm_jni.so` | `livj9.prod.google.com` | Same. The entry approved for 0.18.0 (`ugcvy23.prod.google.com`) is gone from the new file |
+| `libLiteRt.so` | `N6tflite9telemetry17TelemetryProfilerE` | C++ class name of TensorFlow Lite's telemetry hook, an interface the host app may fill in |
+| `libLiteRt.so` | `N6tflite9telemetry23TfLiteTelemetryProfilerE` | Same, its wrapper for C callers |
+| `libLiteRt.so` | `TfLiteInterpreterOptionsSetTelemetryProfiler` | The function that registers such a hook. I decoded it (arm64): two instructions that store a pointer the caller passes in. No other library and no class in the APK names it, so no hook is ever registered |
+
+### Measurements (cloud VM)
+
+- Tests: 210 before (186 app, 4 telemetry-stub, 20 build-logic) → 221 after the first merge → **223**
+  (198 app, 4, 21), none failing. New: the real chat tools with our confirmation in front of
+  upstream's (6), skill hosts (4), the engine's API (2), refused manifest additions of 1.0.25 (1).
+- APK (ci build, local): 233,386,395 bytes → 237,958,111 (first merge) → 251,427,533 (second, +7.7%).
+- APK check on the first merge: passed. On the second: only the 8 strings above.
+- 209 source files and 17 assets left out, 28 stand-in classes.
+
+### Untestable without a phone
+
+Load time, speed and memory of the new engine on GPU and CPU (its GPU code is a new library); whether
+the model's tool calls behave the same; updating in place and the first encrypted write; the new
+prompts on screen; anything that needs a download; the idle network check.
+
+### Follow-ups, not fixed here
+
+- Upstream now takes a lock around closing and cancelling a conversation because "a cancel racing a
+  close crashes natively". Phone Agent's own engine wrapper doesn't take it. Phone test step 8.
+- A model list saved by **Refresh model list** in an older build still wins over the bundled one, so
+  the two dropped models stay listed until the list is refreshed or reset.
+- Files of a model that is no longer listed stay on the phone with no button to delete them.
+
+### Phone test list (Galaxy S25+), only after the strings are approved and `phoneagent-ci-next` has the new APK
+
+1. **Update in place.** Do: before updating, open AI Chat and note one old chat's title and which
+   models are downloaded. If you have DeepSeek-R1-Distill-Qwen-1.5B or Qwen2.5-1.5B-Instruct, delete
+   them now (the new list no longer shows them, so their files would stay on the phone). Then download
+   `PhoneAgent-ci.apk` from `phoneagent-ci-next` and open it. Expect: it updates the installed
+   PhoneAgent (no "App not installed"); the app shows 1.0.25-phoneagent.1-ci; the old chat, the
+   Hugging Face token, the downloaded Gemma 4 models, the accessibility service and the tile are still
+   there. Send: anything that is missing.
+2. **Encrypted data.** Do: AI Chat on Gemma-4-E4B, ask a short question. Force-stop the app, open it
+   again and look at the chat list. Expect: the old chats and the new one are listed and open. Send:
+   yes or no. (From here on, don't install an older build over this one.)
+3. **First load and speed.** Do: in Phone Agent run "When was the University of Bologna founded?" on
+   Gemma-4-E4B, twice. Expect: 1088 with "Evidence: verified" both times. The first load may take
+   longer than before. Send: Copy measurements for both runs, and Copy run log if one fails.
+4. **The other model.** Do: the same task once on Gemma-4-E2B. Expect: 1088. Send: Copy measurements.
+5. **CPU.** Do: in AI Chat's model settings switch Gemma-4-E2B to CPU, ask one question, switch back to
+   GPU, ask again. Expect: answers both times, no crash. Send: roughly how long each answer took.
+6. **Quick Settings tile.** Do: start "Who wrote The Name of the Rose?" from the tile. Expect: it runs
+   on the tile model. Send: the run log's first line.
+7. **One engine loaded.** Do: open AI Chat on a model and send a message, then start a Phone Agent
+   task. Expect: the chat's model is closed first; the measurements show one engine's memory. Send:
+   Copy measurements.
+8. **Stop during an answer.** Do: start a Phone Agent task and tap Stop while the model is thinking;
+   do that three times. Then in AI Chat ask for a long story and leave the chat while it writes.
+   Expect: no crash. Send: how many times it crashed, if at all.
+9. **Agent Chat tool calls.** Do: Agent Chat, ask "What is the hash of hello?", then ask it to add a
+   calendar event for tomorrow at 10. Expect: the hash comes from the calculate-hash skill; the event
+   asks **Allow once** before anything opens, and one question is enough. Send: what it asked and
+   whether the answer took noticeably longer than before.
+10. **Calendar read.** Do: Agent Chat, "What is on my calendar today?". Allow it. Then ask for a
+    Wikipedia lookup in the same chat, with that skill's Allow network on. Expect: PhoneAgent asks
+    before reading, and before the network skill runs. Send: the prompts you saw, in order.
+11. **Your own skills.** Do: if you imported any skill, open the skill list. Expect: your skills and
+    their secrets are there; one that has the same name as a built-in skill is gone; data a skill's
+    page had saved starts empty. Send: what is missing, or "no imported skills".
+12. **Mobile Actions and Tiny Garden.** Do: turn on the flashlight in Mobile Actions, plant one seed in
+    Tiny Garden. Expect: both work. Send: any error text.
+13. **MediaPipe tiles.** Do: Scrapbook's Magic touch on one photo, a Smart Album search, one Video
+    Moment Finder search. Expect: all three work. Send: any error text.
+14. **Download by tap.** Do: tap Download on a model you don't have, turn airplane mode on halfway, off
+    again, wait two minutes, then tap Resume. Expect: it stays paused until you tap, then finishes.
+    Send: only if it misbehaves.
+15. **Nothing left out shows up.** Do: look through Home, AI Chat and the model settings. Expect: no
+    Decision Lab, no Photo Check, no dictation or read-aloud button, no Audio tab. Send: anything you
+    find.
+16. **Links don't open the app.** Do: in Firefox, open `https://developers.google.com/edge/gallery/open`.
+    Expect: it stays in Firefox. Send: only if PhoneAgent opens or is offered.
+17. **Idle network, 15 minutes.** Do: with PCAPdroid capturing PhoneAgent only, leave PhoneAgent idle
+    for 15 minutes (open, then in the background). Expect: no connection from PhoneAgent. Send: the
+    connection list, or "none".
+
+### Next step
+
+The owner's decision on the 8 strings, then the phone test.
