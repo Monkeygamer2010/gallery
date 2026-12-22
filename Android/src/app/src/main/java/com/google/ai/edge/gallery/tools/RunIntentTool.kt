@@ -81,6 +81,14 @@ class RunIntentTool(private val context: Context, private val skillsProvider: Sk
       // PhoneAgent fork: an intent is available only while an enabled skill offers it.
       val selectedInstructions = skillsProvider.getAvailableSkills().map { it.instructions }
       if (!ToolCallPolicy.intentOfferedBySkills(intent, selectedInstructions)) {
+        turnExecutionContext?.reportProgress(
+          ToolProgressEvent.failed(
+            progressTitle = ToolProgressTitle.ExecuteIntent(intent),
+            progressStepTitle = ToolProgressStepTitle.ExecuteIntentFailed(intent),
+            addItemDescription = "No enabled skill offers \"$intent\"",
+            toolCall = toolCall,
+          )
+        )
         return@runBlocking mapOf(
           "error" to "No enabled skill offers \"$intent\".",
           "status" to "failed",
@@ -99,6 +107,12 @@ class RunIntentTool(private val context: Context, private val skillsProvider: Sk
           confirmation.result.await()
         }
         if (!allowed) {
+          turnExecutionContext?.reportProgress(
+            ToolProgressEvent.failed(
+              progressTitle = ToolProgressTitle.IntentPermissionDenied(intent),
+              toolCall = toolCall,
+            )
+          )
           return@runBlocking mapOf("error" to "The user did not allow this action.", "status" to "failed")
         }
       }
@@ -123,6 +137,7 @@ class RunIntentTool(private val context: Context, private val skillsProvider: Sk
       }
       val actionAllowed =
         confirmedByOwner || // PhoneAgent fork
+          ToolCallPolicy.intentIsUnavailable(intent) || // PhoneAgent fork: it only fails
           !intentAction.requiresExecutionConsent() ||
           turnExecutionContext?.requestActionExecution(actionName = intent, parameters = parameters)
             ?: false

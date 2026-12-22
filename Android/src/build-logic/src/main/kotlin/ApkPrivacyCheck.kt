@@ -218,17 +218,19 @@ internal object ApkRules {
 
   /**
    * Types that no dex file may even refer to: the platform's speech recognition and text-to-speech
-   * (`android.speech`, including `android.speech.tts.TextToSpeech`) and MediaPipe's audio tasks
-   * (the option protos that tasks-core ships are data classes and allowed). A copy of excluded
-   * voice code under another name or package still uses these, so it is caught here.
+   * (`android.speech`, including `android.speech.tts.TextToSpeech`), MediaPipe's audio tasks (the
+   * option protos that tasks-core ships are data classes and allowed) and its decision tasks, which
+   * only the excluded Decision Lab uses. A copy of excluded code under another name or package still
+   * uses these, so it is caught here.
    */
   fun isForbiddenReference(descriptor: String): Boolean =
     descriptor.startsWith("Landroid/speech/") ||
+      descriptor.startsWith("Lcom/google/mediapipe/tasks/decision/") ||
       (descriptor.startsWith("Lcom/google/mediapipe/tasks/audio/") && !descriptor.contains("/proto/"))
 
   fun referenceProblems(types: Collection<String>): List<String> =
     types.filter { isForbiddenReference(it) }.sorted().map {
-      "dex refers to $it (speech recognition, text-to-speech or MediaPipe audio, which are out of the build)"
+      "dex refers to $it (speech recognition, text-to-speech, MediaPipe audio or decision tasks, which are out of the build)"
     }
 
   /**

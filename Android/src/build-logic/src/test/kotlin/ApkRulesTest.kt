@@ -302,14 +302,16 @@ class ApkRulesTest {
           "Landroid/speech/SpeechRecognizer;",
           "Lcom/google/mediapipe/tasks/audio/audioclassifier/AudioClassifier;",
           "Lcom/google/mediapipe/tasks/audio/audioclassifier/proto/AudioClassifierGraphOptionsProto;",
+          "Lcom/google/mediapipe/tasks/decision/DecisionMaker;",
           "Landroid/media/AudioRecord;",
         )
       )
     assertEquals(
       listOf(
-        "dex refers to Landroid/speech/SpeechRecognizer; (speech recognition, text-to-speech or MediaPipe audio, which are out of the build)",
-        "dex refers to Landroid/speech/tts/TextToSpeech; (speech recognition, text-to-speech or MediaPipe audio, which are out of the build)",
-        "dex refers to Lcom/google/mediapipe/tasks/audio/audioclassifier/AudioClassifier; (speech recognition, text-to-speech or MediaPipe audio, which are out of the build)",
+        "dex refers to Landroid/speech/SpeechRecognizer; (speech recognition, text-to-speech, MediaPipe audio or decision tasks, which are out of the build)",
+        "dex refers to Landroid/speech/tts/TextToSpeech; (speech recognition, text-to-speech, MediaPipe audio or decision tasks, which are out of the build)",
+        "dex refers to Lcom/google/mediapipe/tasks/audio/audioclassifier/AudioClassifier; (speech recognition, text-to-speech, MediaPipe audio or decision tasks, which are out of the build)",
+        "dex refers to Lcom/google/mediapipe/tasks/decision/DecisionMaker; (speech recognition, text-to-speech, MediaPipe audio or decision tasks, which are out of the build)",
       ),
       ApkRules.referenceProblems(dex.referencedTypes),
     )

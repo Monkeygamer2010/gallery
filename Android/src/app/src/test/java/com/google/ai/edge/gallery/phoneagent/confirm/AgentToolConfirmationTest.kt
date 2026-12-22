@@ -151,6 +151,26 @@ class AgentToolConfirmationTest {
   }
 
   @Test
+  fun theReminderThisBuildCannotSetFailsWithoutAskingAnyone() {
+    val learn = skill("learn-something-new", instructions = "Call `run_intent` with intent `schedule_notification`.")
+    val tool = RunIntentTool(ContextWrapper(null), skills(learn))
+    tool.executionContext = context(ownerAllows = true, upstream = SensitiveDataDecision.ALLOW_ONCE)
+    val result = tool.runIntent("schedule_notification", "{}")
+    assertEquals("failed", result["status"])
+    assertEquals("Scheduled notifications are not available in this app.", result["error"])
+    assertEquals("nobody was asked", emptyList<String>(), asked.toList())
+  }
+
+  @Test
+  fun aRefusedIntentIsShownAsFailed() {
+    val shown = CopyOnWriteArrayList<String>()
+    val tool = RunIntentTool(ContextWrapper(null), skills(calendarSkill))
+    tool.executionContext = context(ownerAllows = false).copy(onProgress = { shown += it.toString() })
+    tool.runIntent("read_calendar_events", "{}")
+    assertEquals(shown.toString(), 1, shown.size)
+  }
+
+  @Test
   fun aSkillWithNetworkIsAskedOnEveryCallBeforeUpstreamsPrompt() {
     val imported = skill("mine", builtIn = false)
     val tool = RunJsTool(skills(imported), noStorage, isNetworkAllowed = { true })
