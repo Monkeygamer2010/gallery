@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.tools
 
 import android.util.Log
+import com.google.ai.edge.gallery.phoneagent.confirm.inTurn
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.gallery.skills.getSkillContent
 import com.google.ai.edge.litertlm.Tool
@@ -36,7 +37,7 @@ class LoadSkillTool(private val skillsProvider: SkillsProvider) : ToolDefinition
     @ToolParam(description = "The name of the skill to load.") skillName: String
   ): Map<String, String> {
     val turnExecutionContext = executionContext
-    return runBlocking(Dispatchers.Default) {
+    return runBlocking(turnExecutionContext.inTurn(Dispatchers.Default)) { // PhoneAgent fork: ends with the turn
       val skill = skillsProvider.loadSkill(skillName)
       val skillContent = skill?.getSkillContent() ?: "Skill not found"
       val toolCall = ToolCallInfo(toolName = "load_skill", args = mapOf("skillName" to skillName))

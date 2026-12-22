@@ -23,6 +23,7 @@ import com.google.ai.edge.gallery.intents.IntentActionResult
 import com.google.ai.edge.gallery.intents.IntentHandler
 import com.google.ai.edge.gallery.phoneagent.confirm.ConfirmToolCallAction
 import com.google.ai.edge.gallery.phoneagent.confirm.ToolCallPolicy
+import com.google.ai.edge.gallery.phoneagent.confirm.inTurn
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.litertlm.Tool
 import com.google.ai.edge.litertlm.ToolParam
@@ -52,7 +53,7 @@ class RunIntentTool(private val context: Context, private val skillsProvider: Sk
     parameters: String,
   ): Map<String, String> {
     val turnExecutionContext = executionContext
-    return runBlocking(Dispatchers.Default) {
+    return runBlocking(turnExecutionContext.inTurn(Dispatchers.Default)) { // PhoneAgent fork: ends with the turn
       val intentAction = IntentAction.from(intent)
       if (intentAction == null) {
         Log.w(TAG, "Intent not found: '$intent'")

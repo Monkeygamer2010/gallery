@@ -63,7 +63,7 @@ object AgentRunner {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val stateFlow = MutableStateFlow(RunState())
-  private var job: Job? = null
+  @Volatile private var job: Job? = null
   @Volatile private var stopReason: String? = null
   @Volatile private var stopStatus = RunStatus.STOPPED
   @Volatile private var lastRunPssAfterMb: Int? = null

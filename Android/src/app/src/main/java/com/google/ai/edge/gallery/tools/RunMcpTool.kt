@@ -23,6 +23,7 @@ import com.google.ai.edge.gallery.GalleryEvent
 import com.google.ai.edge.gallery.common.convertStringToJsonObject
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.mcp.McpServersProvider
+import com.google.ai.edge.gallery.phoneagent.confirm.inTurn
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.litertlm.Tool
 import com.google.ai.edge.litertlm.ToolParam
@@ -52,7 +53,7 @@ class RunMcpTool(
     @ToolParam(description = "The parameters passed to tool as input") input: String,
   ): Map<String, String> {
     val turnExecutionContext = executionContext
-    return runBlocking(Dispatchers.IO) {
+    return runBlocking(turnExecutionContext.inTurn(Dispatchers.IO)) { // PhoneAgent fork: ends with the turn
       val normalizedServerUrl = serverUrl.trim()
       val serverState =
         if (normalizedServerUrl.isEmpty()) {

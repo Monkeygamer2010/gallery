@@ -22,6 +22,7 @@ import com.google.ai.edge.gallery.common.isLocalAppAssetHost
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.phoneagent.confirm.ConfirmToolCallAction
 import com.google.ai.edge.gallery.phoneagent.confirm.ToolCallPolicy
+import com.google.ai.edge.gallery.phoneagent.confirm.inTurn
 import com.google.ai.edge.gallery.phoneagent.skills.SkillPaths
 import com.google.ai.edge.gallery.phoneagent.skills.isRemote
 import com.google.ai.edge.gallery.proto.Skill
@@ -66,7 +67,7 @@ class RunJsTool(
     data: String,
   ): Map<String, Any> {
     val turnExecutionContext = executionContext
-    return runBlocking(Dispatchers.Default) {
+    return runBlocking(turnExecutionContext.inTurn(Dispatchers.Default)) { // PhoneAgent fork: ends with the turn
       // PhoneAgent fork: never log the data; it can contain screen contents.
       Log.d(TAG, "runJS tool called")
 

@@ -39,6 +39,7 @@ import com.google.ai.edge.gallery.data.markInitializationStarted
 import com.google.ai.edge.gallery.data.markInitialized
 import com.google.ai.edge.gallery.data.resetInitialization
 import com.google.ai.edge.gallery.data.supportModelBenchmark
+import com.google.ai.edge.gallery.phoneagent.engine.RunningTurn
 import com.google.ai.edge.gallery.runtime.CleanUpListener
 import com.google.ai.edge.gallery.runtime.EXTRA_CONTEXT_MAX_OUTPUT_TOKENS
 import com.google.ai.edge.gallery.runtime.LlmConversationInstance
@@ -106,8 +107,27 @@ data class LlmModelInstance(
 
   override fun getTokenCount(): Int = conversation?.getTokenCount() ?: 0
 
-  override fun sendMessage(prompt: String, maxOutputTokens: Int?): Message =
-    requireConversation().sendMessage(prompt, maxOutputToken = maxOutputTokens)
+  /** PhoneAgent fork: the chat turn that was sent last; it may have ended. */
+  @Volatile
+  var runningTurn: RunningTurn? = null
+    private set
+
+  /** PhoneAgent fork: called before a message is sent; the caller ends the turn. */
+  fun startTurn(conversation: Conversation): RunningTurn =
+    RunningTurn {
+        synchronized(conversationLock) { if (conversation.isAlive) conversation.cancelProcess() }
+      }
+      .also { runningTurn = it }
+
+  override fun sendMessage(prompt: String, maxOutputTokens: Int?): Message {
+    val conversation = requireConversation()
+    val turn = startTurn(conversation) // PhoneAgent fork
+    return try {
+      conversation.sendMessage(prompt, maxOutputToken = maxOutputTokens)
+    } finally {
+      turn.end()
+    }
+  }
 }
 
 object LlmChatModelHelper : LlmModelHelper {
@@ -350,6 +370,8 @@ object LlmChatModelHelper : LlmModelHelper {
     Log.d(TAG, "Resetting conversation for model '${model.name}'")
     val instance =
       checkNotNull(model.instance as? LlmModelInstance) { "Model '${model.name}' is not loaded." }
+    // PhoneAgent fork: one cancel is lost while a tool runs, and close() waits for the whole turn.
+    instance.runningTurn?.stopAndWait()
     try {
       synchronized(instance.conversationLock) {
         // Cancel first: close() waits for any in-flight generation while holding the lock.
@@ -430,14 +452,11 @@ object LlmChatModelHelper : LlmModelHelper {
 
   @OptIn(ExperimentalApi::class) // opt-in experimental flags
   override fun cleanUp(model: Model, onDone: () -> Unit) {
-    if (model.instance == null) {
-      return
-    }
-
-    val instance = model.instance as LlmModelInstance
+    val instance = model.instance as? LlmModelInstance ?: return
 
     val snapshotEphemerals = instance.activeEphemeralConversations.toList()
     instance.activeEphemeralConversations.clear()
+    instance.runningTurn?.stopAndWait() // PhoneAgent fork: as in resetConversationOrThrow
     synchronized(instance.conversationLock) {
       for (ephemeral in snapshotEphemerals) {
         try {
@@ -462,12 +481,13 @@ object LlmChatModelHelper : LlmModelHelper {
       } catch (e: Exception) {
         Log.e(TAG, "Failed to close the conversation: ${e.message}")
       }
-    }
 
-    try {
-      instance.engine.close()
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to close the engine: ${e.message}")
+      // PhoneAgent fork: under the lock too, because Phone Agent may be using this engine.
+      try {
+        instance.engine.close()
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to close the engine: ${e.message}")
+      }
     }
 
     instance.metricsTracker?.resetSession()
@@ -485,25 +505,27 @@ object LlmChatModelHelper : LlmModelHelper {
 
   override fun stopResponse(model: Model) {
     val instance = model.instance as? LlmModelInstance ?: return
-    synchronized(instance.conversationLock) {
-      try {
-        // Signal the native engine to cancel first. The engine's worker thread will finalize
-        // `TimeDecodeTurnEnd()` in `BenchmarkInfo` and then invoke
-        // `MessageCallback.onError(CancellationException)`, which calls
-        // `metricsTracker.cancelTurn()` at the exact point when engine benchmark and KV-cache token
-        // counts are ready.
-        instance.conversation?.cancelProcess()
-      } catch (e: Exception) {
-        Log.w(TAG, "Failed to cancel conversation process", e)
-        val unused = instance.metricsTracker?.cancelTurn()
-      }
-      for (ephemeral in instance.activeEphemeralConversations.toList()) {
+    // PhoneAgent fork: this runs on the main thread, so it never waits for conversationLock, which a
+    // reset or clean-up holds until the old turn has ended. The turn, not the conversation, is
+    // captured here: a late cancel must not reach the next one.
+    //
+    // The engine's worker thread will finalize `TimeDecodeTurnEnd()` in `BenchmarkInfo` and then
+    // invoke `MessageCallback.onError(CancellationException)`, which calls
+    // `metricsTracker.cancelTurn()` at the exact point when engine benchmark and KV-cache token
+    // counts are ready.
+    val turn = instance.runningTurn
+    val ephemerals = instance.activeEphemeralConversations.toList()
+    CoroutineScope(ioDispatcher).launch {
+      for (ephemeral in ephemerals) {
         try {
-          ephemeral.cancelProcess()
+          synchronized(instance.conversationLock) {
+            if (ephemeral.isAlive) ephemeral.cancelProcess()
+          }
         } catch (e: Exception) {
           Log.w(TAG, "Failed to cancel ephemeral conversation process", e)
         }
       }
+      turn?.stopAndWait()
     }
   }
 
@@ -601,6 +623,7 @@ object LlmChatModelHelper : LlmModelHelper {
     if (!isEphemeral) {
       instance.metricsTracker?.startTurn(conversation.asSession())
     }
+    val turn = if (isEphemeral) null else instance.startTurn(conversation) // PhoneAgent fork
     try {
       // Step 2: Assemble multimodal prompt attachments (images, audio clips, and text).
       val contents = mutableListOf<Content>()
@@ -639,6 +662,7 @@ object LlmChatModelHelper : LlmModelHelper {
           }
 
           override fun onDone() {
+            turn?.end() // PhoneAgent fork
             if (isEphemeral) {
               closeEphemeralConversationOnce()
             } else {
@@ -653,6 +677,7 @@ object LlmChatModelHelper : LlmModelHelper {
           }
 
           override fun onError(throwable: Throwable) {
+            turn?.end() // PhoneAgent fork
             closeEphemeralConversationOnce()
             if (throwable is CancellationException) {
               // Native cancellation via cancelProcess() completed on the worker thread; finalize
@@ -680,6 +705,7 @@ object LlmChatModelHelper : LlmModelHelper {
         maxOutputToken = maxOutputTokens,
       )
     } catch (e: Exception) {
+      turn?.end() // PhoneAgent fork
       if (isEphemeral) {
         closeEphemeralConversationOnce()
       } else {

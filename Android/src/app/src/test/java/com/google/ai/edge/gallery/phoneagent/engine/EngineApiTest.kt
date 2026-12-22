@@ -16,9 +16,15 @@
 
 package com.google.ai.edge.gallery.phoneagent.engine
 
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.OpenApiTool
+import com.google.ai.edge.litertlm.ToolManager
+import com.google.ai.edge.litertlm.tool
 import java.io.File
 import java.util.zip.ZipFile
 import org.junit.Assert.assertEquals
@@ -74,5 +80,39 @@ class EngineApiTest {
   fun toolCallsAreNotConstrainedUnlessACallerAsks() {
     assertFalse(ExperimentalFlags.enableConversationConstrainedDecoding)
     assertFalse("a response format would add a grammar too", ConversationConfig().enableResponseFormat)
+  }
+
+  /**
+   * Why Stop is repeated until the turn ends (RunningTurn): since 0.21.0 a tool runs after the engine
+   * has finished its own task, so there is nothing to cancel while it runs. If this changes, look at
+   * RunningTurn and ToolTurn again.
+   */
+  @Test
+  fun toolsRunAfterTheEnginesTaskHasEnded() {
+    val ran = mutableListOf<String>()
+    val spec =
+      object : OpenApiTool {
+        override fun getToolDescriptionJsonString() = """{"name":"look","description":"","parameters":{"type":"object","properties":{}}}"""
+
+        override fun execute(paramsJsonString: String): String = "{}".also { ran += "tool" }
+      }
+    val conversation = Conversation(1L, ToolManager(listOf(tool(spec))), true, false)
+    val callbackClass = Class.forName("com.google.ai.edge.litertlm.Conversation\$JniMessageCallbackImpl")
+    val constructor = callbackClass.declaredConstructors.minBy { it.parameterCount }.apply { isAccessible = true }
+    val listener =
+      object : MessageCallback {
+        override fun onMessage(message: Message) = Unit
+
+        override fun onDone() = Unit
+
+        override fun onError(throwable: Throwable) = Unit
+      }
+    val callback = constructor.newInstance(conversation, listener, null, null, null, null, null, "{}", null)
+    val call = """{"role":"model","tool_calls":[{"type":"function","function":{"name":"look","arguments":{}}}]}"""
+    callbackClass.getMethod("onMessage", String::class.java).invoke(callback, call)
+    assertEquals("not while the engine's task runs", emptyList<String>(), ran)
+    // Sending the tool's answer needs the native library, so this fails after the tool has run.
+    runCatching { callbackClass.getMethod("onDone", String::class.java).invoke(callback, "") }
+    assertEquals(listOf("tool"), ran)
   }
 }

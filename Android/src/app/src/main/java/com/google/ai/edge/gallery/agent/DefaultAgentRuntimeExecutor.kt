@@ -21,6 +21,7 @@ import android.util.Log
 import com.google.ai.edge.gallery.agent.sessions.LlmSessionManager
 import com.google.ai.edge.gallery.agent.sessions.SessionConfig
 import com.google.ai.edge.gallery.agent.sessions.generateSessionId
+import com.google.ai.edge.gallery.phoneagent.confirm.forTurn
 import com.google.ai.edge.gallery.runtime.runtimeHelper
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.gallery.tools.SensitiveDataGuard
@@ -30,6 +31,8 @@ import com.google.ai.edge.gallery.tools.ToolsProvider
 import com.google.ai.edge.litertlm.Contents
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
@@ -78,6 +81,9 @@ open class DefaultAgentRuntimeExecutor(
 
   /** Serializes tool context attachment/detachment across turns and initialization. */
   private val toolAttachLock = Any()
+
+  /** PhoneAgent fork: the job every tool of the current turn runs under; Stop cancels it. */
+  private val toolTurn = AtomicReference<Job?>(null)
 
   override val activeSessionId: String?
     get() = llmSessionManager.activeSessionId
@@ -217,8 +223,12 @@ open class DefaultAgentRuntimeExecutor(
 
         val streamLock = Any()
         var streamOpen = true
+        val turnJob = SupervisorJob() // PhoneAgent fork, here and in the copy below
+        toolTurn.getAndSet(turnJob)?.cancel()
         val turnToolContext =
           session.toolExecutionContext.copy(
+            turnJob = turnJob,
+            actionChannel = session.toolExecutionContext.actionChannel?.forTurn(turnJob),
             onProgress = { progress ->
               synchronized(streamLock) {
                 if (streamOpen) {
@@ -230,6 +240,7 @@ open class DefaultAgentRuntimeExecutor(
         val tools = if (curModel.isAiCore) emptyList() else toolsProvider.getAvailableTools()
 
         fun detachTools() {
+          turnJob.cancel() // PhoneAgent fork
           synchronized(streamLock) { streamOpen = false }
           if (tools.isEmpty()) return
           synchronized(toolAttachLock) {
@@ -339,6 +350,7 @@ open class DefaultAgentRuntimeExecutor(
   }
 
   override fun interrupt() {
+    toolTurn.get()?.cancel() // PhoneAgent fork
     val session = activeSession.get() ?: return
     val curModel = session.sessionConfig.model
     val sessionId = llmSessionManager.activeSessionId ?: return
@@ -347,6 +359,7 @@ open class DefaultAgentRuntimeExecutor(
   }
 
   override suspend fun resetSession(config: AgentRuntimeConfig) {
+    toolTurn.get()?.cancel() // PhoneAgent fork
     val effectiveSessionId =
       config.sessionId.ifEmpty { llmSessionManager.activeSessionId ?: generateSessionId() }
     val executionContext = toolExecutionContextFor(sessionId = effectiveSessionId, config = config)
@@ -391,6 +404,7 @@ open class DefaultAgentRuntimeExecutor(
   }
 
   override fun cleanUp(onDone: () -> Unit) {
+    toolTurn.get()?.cancel() // PhoneAgent fork
     val session = activeSession.getAndSet(null)
     if (session == null) {
       onDone()

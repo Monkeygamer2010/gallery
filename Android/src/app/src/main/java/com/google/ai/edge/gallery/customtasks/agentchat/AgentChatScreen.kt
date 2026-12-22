@@ -90,6 +90,7 @@ import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.phoneagent.confirm.ConfirmToolCallAction
 import com.google.ai.edge.gallery.phoneagent.confirm.ToolCallConfirmationDialog
+import com.google.ai.edge.gallery.phoneagent.confirm.answer
 import com.google.ai.edge.gallery.tools.AskInfoToolAction
 import com.google.ai.edge.gallery.tools.AskMcpToolCallPermissionAction
 import com.google.ai.edge.gallery.tools.AskSensitiveDataPermissionAction
@@ -374,6 +375,22 @@ fun AgentChatScreen(
       LaunchedEffect(actionChannel) {
         try {
           for (action in actionChannel) {
+            // PhoneAgent fork: a question of a turn that has ended isn't asked, and an open one
+            // disappears with its turn.
+            if (action.answer?.isCancelled == true) continue
+            launch {
+              action.answer?.join()
+              if (currentConfirmAction === action) currentConfirmAction = null
+              if (currentMcpPermissionAction === action) currentMcpPermissionAction = null
+              if (currentSensitiveDataPermissionAction === action) {
+                currentSensitiveDataPermissionAction = null
+              }
+              if (currentPermissionAction === action) currentPermissionAction = null
+              if (currentAskInfoAction === action) {
+                showAskInfoDialog = false
+                currentAskInfoAction = null
+              }
+            }
             Log.d(TAG, "Handling action: $action")
             // Clear preparing on any interactive tool action so the Stop button is not hidden while
             // waiting on permission, consent, or secret dialogs before ToolProgress is emitted.
@@ -447,6 +464,9 @@ fun AgentChatScreen(
                         Log.d(TAG, "Loading skill page")
                         activeWebView.loadUrl(action.url)
                       }
+
+                      // PhoneAgent fork: stopped while the page was loading.
+                      if (action.result.isCancelled) return@withTimeoutOrNull true
 
                       val loadedOrigin = WebViewUrlPolicy.extractHttpsOrigin(activeWebView.url)
                       if (loadedOrigin != skillOrigin) {
@@ -1056,10 +1076,8 @@ internal class ChatWebViewClient(context: Context) : BaseGalleryWebViewClient(co
     val expectedOrigin = allowedOrigin
     val targetOrigin = WebViewUrlPolicy.extractHttpsOrigin(targetUrl)
     if (expectedOrigin == null || targetOrigin != expectedOrigin) {
-      Log.w(
-        TAG,
-        "Blocked skill WebView navigation from expected origin $expectedOrigin to $targetOrigin",
-      )
+      // PhoneAgent fork: a page chooses where it goes, so that isn't logged.
+      Log.w(TAG, "Blocked skill WebView navigation away from its expected origin")
       return true
     }
     return false

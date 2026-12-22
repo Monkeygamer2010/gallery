@@ -32,6 +32,7 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -74,7 +75,7 @@ class AgentToolConfirmationTest {
         }
       }
     }
-    return ToolExecutionContext(taskId = "t", sensitiveDataGuard = guard, actionChannel = channel)
+    return ToolExecutionContext(taskId = "t", sensitiveDataGuard = guard, actionChannel = channel, turnJob = Job())
   }
 
   private fun skills(vararg skills: Skill) =
@@ -134,7 +135,7 @@ class AgentToolConfirmationTest {
   @Test
   fun anIntentNeedsAChannelToAskOnAndAnEnabledBuiltInSkill() {
     val noChannel = RunIntentTool(ContextWrapper(null), skills(calendarSkill))
-    noChannel.executionContext = ToolExecutionContext("t", SensitiveDataGuard(), actionChannel = null)
+    noChannel.executionContext = ToolExecutionContext("t", SensitiveDataGuard(), actionChannel = null, turnJob = Job())
     assertEquals("failed", noChannel.runIntent("read_calendar_events", "{}")["status"])
 
     // Upstream's rule: an imported skill can't unlock an intent, whatever its instructions say.

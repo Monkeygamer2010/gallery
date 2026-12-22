@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.tools
 
 import com.google.ai.edge.litertlm.ToolSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 
 /**
@@ -33,12 +34,14 @@ import kotlinx.coroutines.channels.SendChannel
  *   requests that await a response via [kotlinx.coroutines.CompletableDeferred].
  * @property onProgress Optional synchronous callback wired by the active runtime stream to emit
  *   causally ordered [ToolProgressEvent]s ahead of subsequent model output or terminal events.
+ * @property turnJob PhoneAgent fork: the running turn; tools run under it and end with it.
  */
 data class ToolExecutionContext(
   val taskId: String,
   val sensitiveDataGuard: SensitiveDataGuard,
   val actionChannel: SendChannel<ToolAction>? = null,
   val onProgress: ((ToolProgressEvent) -> Unit)? = null,
+  val turnJob: Job? = null,
 ) {
   /**
    * Returns whether a tool may read [type] data with the model-supplied [details], asking the user
