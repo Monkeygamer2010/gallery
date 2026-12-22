@@ -53,6 +53,7 @@ import com.google.ai.edge.gallery.ui.common.MobileDataDownloadConfirmationHost
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import com.google.ai.edge.gallery.phoneagent.os.NoKeyboardLearning
 import com.google.ai.edge.gallery.phoneagent.os.optOutOfOsCapture
+import com.google.ai.edge.gallery.phoneagent.os.withOnlyInternalLink
 import com.google.ai.edge.gallery.ui.theme.GalleryTheme
 import com.google.ai.edge.gallery.ui.theme.SystemBars
 import com.google.ai.edge.litertlm.ExperimentalApi
@@ -79,6 +80,9 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // PhoneAgent fork: keep only our own links. First, so that nothing reads the original intent,
+    // and on every create, because the system hands over the original again after process death.
+    intent = intent.withOnlyInternalLink()
     // We intentionally pass null to discard the saved instance state bundle.
     // This prevents Jetpack Compose from automatically restoring the previous screen
     // and forces the app to start cleanly on the Home Screen after an OS kill.
@@ -180,8 +184,9 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
   }
 
   override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    setIntent(intent)
+    val trusted = intent.withOnlyInternalLink() // PhoneAgent fork: same as in onCreate
+    super.onNewIntent(trusted)
+    setIntent(trusted)
   }
 
   override fun onRequestPermissionsResult(
