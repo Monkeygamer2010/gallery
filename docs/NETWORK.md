@@ -84,9 +84,9 @@ Nothing else from the app's own process. In particular:
   name (`dlopen`), which the check reports.
 - **LiteRT-LM 0.21.0's native libraries** (`liblitertlm_jni.so`, `libLiteRt.so`,
   `libLiteRtClGlAccelerator.so`, `liblitert_jni.so`): no socket or DNS import, no Java networking
-  class. The APK check stops on 8 strings in them (3 build machine names, 2 TensorFlow Lite
-  documentation links, 3 names of TensorFlow Lite's telemetry hook) until the owner approves them;
-  the list and the reasons are in `docs/LEARNINGS.md`, "Upstream sync 1.0.25".
+  class. The owner approved 8 strings in them on 2026-12-22 (3 build machine names, 2 TensorFlow
+  Lite documentation links, 3 names of a TensorFlow Lite telemetry hook that nothing in the APK
+  uses), each as an exact text for one library; the list and the reasons are in `docs/LEARNINGS.md`, "Upstream sync 1.0.25".
 - **WebView** (skills, Tiny Garden) runs with `android.webkit.WebView.MetricsOptOut=true` and
   `android.webkit.WebView.EnableSafeBrowsing=false`: no usage metrics, no Safe Browsing lookups.
 - `usesCleartextTraffic="false"`: plain `http://` is refused (an `http://` MCP server won't work).

@@ -1513,10 +1513,11 @@ Report: draft pull request #1.
 - **Hosts:** none new in Kotlin, assets or dex that the app connects to.
 - **Native libraries:** no socket or DNS import. New strings below.
 
-### New native strings (waiting for the owner's decision)
+### New native strings (approved by the owner, 2026-12-22)
 
-The APK check stops on these. Nothing was added to the allowlist, so CI is red on the second merge
-and `phoneagent-ci-next` keeps the first merge's APK until the owner decides. None of the four
+The APK check stopped on these, so CI was red on the second merge until the owner had seen the list
+and approved it. The allowlist entries match exactly these texts, each for one library; near misses
+and the same text in another library are still refused (tested). None of the four
 libraries can be left out: `liblitertlm_jni.so` doesn't load without `libLiteRt.so`.
 
 | Library (every ABI it ships) | String | What it is and why it looks safe |
@@ -1534,9 +1535,11 @@ libraries can be left out: `liblitertlm_jni.so` doesn't load without `libLiteRt.
 
 - Tests: 210 before (186 app, 4 telemetry-stub, 20 build-logic) → 221 after the first merge → **223**
   (198 app, 4, 21), none failing. New: the real chat tools with our confirmation in front of
-  upstream's (6), skill hosts (4), the engine's API (2), refused manifest additions of 1.0.25 (1).
+  upstream's (6), skill hosts (4), the engine's API (2), refused manifest additions of 1.0.25 (1). With the
+  approval: **225** (2 more rule tests: the approved strings, and near misses refused).
 - APK (ci build, local): 233,386,395 bytes → 237,958,111 (first merge) → 251,427,533 (second, +7.7%).
-- APK check on the first merge: passed. On the second: only the 8 strings above.
+- APK check on the first merge: passed. On the second: only the 8 strings above; passes since their
+  approval.
 - 209 source files and 17 assets left out, 28 stand-in classes.
 
 ### Untestable without a phone
@@ -1553,7 +1556,7 @@ prompts on screen; anything that needs a download; the idle network check.
   the two dropped models stay listed until the list is refreshed or reset.
 - Files of a model that is no longer listed stay on the phone with no button to delete them.
 
-### Phone test list (Galaxy S25+), only after the strings are approved and `phoneagent-ci-next` has the new APK
+### Phone test list (Galaxy S25+), APK from the `phoneagent-ci-next` pre-release
 
 1. **Update in place.** Do: before updating, open AI Chat and note one old chat's title and which
    models are downloaded. If you have DeepSeek-R1-Distill-Qwen-1.5B or Qwen2.5-1.5B-Instruct, delete
@@ -1607,4 +1610,4 @@ prompts on screen; anything that needs a download; the idle network check.
 
 ### Next step
 
-The owner's decision on the 8 strings, then the phone test.
+The owner's phone test.

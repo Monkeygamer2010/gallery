@@ -642,7 +642,8 @@ never upstream `main`".
   for that. Its native half has no network functions and asks Java for every byte.
 - **Native libraries:** `liblitertlm_jni.so` no longer contains WebGPU and TensorFlow Lite and is
   half the size; three new libraries come with it (`libLiteRt.so`, `libLiteRtClGlAccelerator.so`,
-  `liblitert_jni.so`). None imports a network function.
+  `liblitert_jni.so`). None imports a network function. The APK check stopped on 8 new strings in
+  them; the owner saw the list and approved exactly those on 2026-12-22 (`docs/LEARNINGS.md`).
 - **Java 25 class files:** the engine's classes are compiled for Java 25. The APK build handles
   that. Unit tests run on Java 21, so they get a copy of that one jar with the version number
   lowered (`app/build.gradle.kts`).

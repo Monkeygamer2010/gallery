@@ -115,6 +115,16 @@ internal object ApkRules {
       NativeAllowance("liblitertlm_jni.so", NativeKind.HOST, exact("crbug.com"), "Chromium bug references in Dawn/Tint error messages"),
       NativeAllowance("liblitertlm_jni.so", NativeKind.HOST, exact("type.googleapis.com"), "protobuf Any type-URL prefix, not a host that is contacted"),
       NativeAllowance("liblitertlm_jni.so", NativeKind.HOST, exact("ugcvy23.prod.google.com"), "a build machine's name in an embedded build path"),
+      // LiteRT-LM 0.21.0, which moved TFLite into libLiteRt.so. Approved by the owner on 2026-12-22,
+      // these 8 strings only, each for its library.
+      NativeAllowance("libLiteRt.so", NativeKind.URL, exact("https://www.tensorflow.org/lite/guide/ops_custom"), "TFLite documentation link in an error message"),
+      NativeAllowance("libLiteRt.so", NativeKind.URL, exact("https://www.tensorflow.org/lite/guide/ops_select"), "TFLite documentation link in an error message"),
+      NativeAllowance("libLiteRt.so", NativeKind.HOST, exact("liub24.prod.google.com"), "a build machine's name in an embedded build path"),
+      NativeAllowance("liblitert_jni.so", NativeKind.HOST, exact("liub24.prod.google.com"), "a build machine's name in an embedded build path"),
+      NativeAllowance("liblitertlm_jni.so", NativeKind.HOST, exact("livj9.prod.google.com"), "a build machine's name in an embedded build path"),
+      NativeAllowance("libLiteRt.so", NativeKind.WORD, exact("N6tflite9telemetry17TelemetryProfilerE"), "C++ type name of TFLite's telemetry hook, an interface only the host app can fill in"),
+      NativeAllowance("libLiteRt.so", NativeKind.WORD, exact("N6tflite9telemetry23TfLiteTelemetryProfilerE"), "C++ type name of that hook's wrapper for C callers"),
+      NativeAllowance("libLiteRt.so", NativeKind.WORD, exact("TfLiteInterpreterOptionsSetTelemetryProfiler"), "registers that hook: stores the caller's pointer, and nothing in the APK names it"),
       // MediaPipe Tasks 1.0.0/1.1.0 (vision, retrieval).
       NativeAllowance("libmediapipe_tasks_jni.so", NativeKind.URL, prefix("https://github.com/opencv/opencv/issues/"), "an OpenCV issue link in an error message"),
       NativeAllowance("libmediapipe_tasks_jni.so", NativeKind.URL, prefix("https://www.tensorflow.org/lite/guide/"), "TFLite documentation links in error messages"),

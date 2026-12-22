@@ -222,7 +222,9 @@ conflict again:
 - **The engine's classes are compiled for a newer Java** than the JDK that runs the unit tests
   (Java 25 against 21). The build lowers the version number in a copy for tests only.
 - **Every new engine build carries new strings** that the native rule stops on, at least the build
-  machine's name. Show them to the owner before adding an entry.
+  machine's name. Show them to the owner before adding an entry, and match the exact text. Nine
+  older `liblitertlm_jni.so` entries (Dawn/WebGPU, TFLite links, 0.18.0's build machine) match
+  nothing in 0.21.0 any more.
 - **A test that calls upstream code may hit an Android stub that returns null** (`Uri.encode`). The
   tests have their own small `android.net.Uri`.
 - **A push cancels the branch's running CI build**, and then its APK is never published. Wait for a

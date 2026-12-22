@@ -95,6 +95,50 @@ class NativeStringsTest {
     assertTrue(elsewhere.joinToString(), elsewhere.all { it.startsWith("lib/arm64-v8a/libother.so contains") })
   }
 
+  /** The owner approved these 8 strings of LiteRT-LM 0.21.0 on 2026-12-22, each for one library. */
+  private val liteRt0210 =
+    listOf(
+      "libLiteRt.so" to "https://www.tensorflow.org/lite/guide/ops_custom",
+      "libLiteRt.so" to "https://www.tensorflow.org/lite/guide/ops_select",
+      "libLiteRt.so" to "liub24.prod.google.com",
+      "liblitert_jni.so" to "liub24.prod.google.com",
+      "liblitertlm_jni.so" to "livj9.prod.google.com",
+      "libLiteRt.so" to "N6tflite9telemetry17TelemetryProfilerE",
+      "libLiteRt.so" to "N6tflite9telemetry23TfLiteTelemetryProfilerE",
+      "libLiteRt.so" to "TfLiteInterpreterOptionsSetTelemetryProfiler",
+    )
+
+  @Test
+  fun liteRtLm0210sApprovedStringsPassOnlyInTheirLibrary() {
+    for ((lib, s) in liteRt0210) {
+      assertEquals(emptyList<String>(), NativeStrings.problems("lib/arm64-v8a/$lib", library(s)))
+      assertEquals(s, 1, NativeStrings.problems("lib/arm64-v8a/libLiteRtClGlAccelerator.so", library(s)).size)
+    }
+    // The build machine of one library is not approved for the other.
+    assertEquals(1, NativeStrings.problems("lib/arm64-v8a/liblitertlm_jni.so", library("liub24.prod.google.com")).size)
+    assertEquals(1, NativeStrings.problems("lib/arm64-v8a/libLiteRt.so", library("livj9.prod.google.com")).size)
+  }
+
+  @Test
+  fun stringsCloseToTheApprovedOnesAreRefused() {
+    val close =
+      listOf(
+        "https://www.tensorflow.org/lite/guide/ops_custom/upload",
+        "https://www.tensorflow.org/lite/guide/",
+        "http://www.tensorflow.org/lite/guide/ops_select",
+        "https://liub24.prod.google.com/log",
+        "liub25.prod.google.com",
+        "prod.google.com",
+        "N6tflite9telemetry17TelemetryUploaderE",
+        "TfLiteInterpreterOptionsSetTelemetryProfilerEndpoint",
+      )
+    for (s in close) assertEquals(s, 1, NativeStrings.problems("lib/arm64-v8a/libLiteRt.so", library(s)).size)
+    // No approval of the new libraries is wider than one string.
+    val entries = ApkRules.NATIVE_ALLOWLIST.filter { it.library in setOf("libLiteRt.so", "liblitert_jni.so", "libLiteRtClGlAccelerator.so") }
+    assertEquals(7, entries.size)
+    for (e in entries) assertEquals("$e", 1, liteRt0210.count { (lib, s) -> lib == e.library && e.match.matches(s) })
+  }
+
   @Test
   fun everyApprovalHasAReason() {
     for (a in ApkRules.NATIVE_ALLOWLIST) assertTrue("$a needs a reason", a.reason.length > 10)
