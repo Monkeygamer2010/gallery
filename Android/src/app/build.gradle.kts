@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -240,6 +243,34 @@ android {
   // instead of throwing, as on a phone where logging never fails. The hostile-archive tests
   // (HostileArchivesTest) run upstream's extractor, which logs a malformed archive and goes on.
   testOptions { unitTests.isReturnDefaultValues = true }
+}
+
+// PhoneAgent fork: since 0.20 LiteRT-LM's classes are compiled for Java 25, and unit tests run on the
+// build's JDK (21 here and in CI), which refuses them. Unit tests get a copy of its jar with the
+// class files' version number lowered to that JDK's; nothing else in them changes, and the APK is
+// built from the original.
+tasks.withType<Test>().configureEach {
+  doFirst {
+    val version = JavaVersion.current().majorVersion.toInt() + 44
+    val lowered =
+      classpath.files.filter { it.extension == "jar" && "/litertlm-android-" in it.invariantSeparatorsPath }.associateWith { jar ->
+        temporaryDir.resolve("litertlm-${jar.parentFile.name}-${jar.name}").also { copy ->
+          ZipFile(jar).use { zip ->
+            ZipOutputStream(copy.outputStream().buffered()).use { out ->
+              for (entry in zip.entries()) {
+                val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                // Bytes 6 and 7 of a class file are its major version.
+                if (entry.name.endsWith(".class") && bytes[7].toInt() > version) bytes[7] = version.toByte()
+                out.putNextEntry(ZipEntry(entry.name))
+                out.write(bytes)
+                out.closeEntry()
+              }
+            }
+          }
+        }
+      }
+    classpath = files(classpath.files.map { lowered[it] ?: it })
+  }
 }
 
 // Every compile, KSP, asset and lint task depends on preBuild, so the filtered copy is current.

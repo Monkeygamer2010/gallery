@@ -173,7 +173,10 @@ androidx.window:window:1.5.0	Apache-2.0	The Apache Software License, Version 2.0
 androidx.work:work-runtime-ktx:2.12.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 androidx.work:work-runtime:2.12.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.accompanist:accompanist-drawablepainter:0.32.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
-com.google.ai.edge.litertlm:litertlm-android:0.18.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.ai.edge.litert:litert-api:2.5.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.ai.edge.litert:litert-gpu:2.5.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.ai.edge.litert:litert-ynnpack:2.5.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.ai.edge.litertlm:litertlm-android:0.21.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.android.datatransport:transport-api:3.1.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.android.material:material:1.13.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.auto.value:auto-value-annotations:1.6.3	Apache-2.0	Apache 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
@@ -187,10 +190,10 @@ com.google.dagger:hilt-core:2.60.1	Apache-2.0	Apache 2.0	https://www.apache.org/
 com.google.errorprone:error_prone_annotations:2.48.0	Apache-2.0	Apache 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.flogger:flogger-system-backend:0.6	Apache-2.0	Apache 2.0	https://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.flogger:flogger:0.6	Apache-2.0	Apache 2.0	https://www.apache.org/licenses/LICENSE-2.0.txt
-com.google.guava:failureaccess:1.0.2	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
-com.google.guava:guava:33.3.1-android	Apache-2.0	Apache License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.guava:failureaccess:1.0.3	Apache-2.0	Apache License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.guava:guava:33.5.0-android	Apache-2.0	Apache License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
-com.google.j2objc:j2objc-annotations:3.0.0	Apache-2.0	Apache License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
+com.google.j2objc:j2objc-annotations:3.1	Apache-2.0	Apache License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.mediapipe:tasks-core:1.1.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.mediapipe:tasks-retrieval:1.1.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 com.google.mediapipe:tasks-vision:1.0.0	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
@@ -259,7 +262,6 @@ javax.inject:javax.inject:1	Apache-2.0	The Apache Software License, Version 2.0	
 net.openid:appauth:0.11.1	Apache-2.0	The Apache Software License, Version 2.0	http://www.apache.org/licenses/LICENSE-2.0.txt
 org.checkerframework:checker-compat-qual:2.5.3	GPL-2.0-with-classpath-exception	GNU General Public License, version 2 (GPL2), with the classpath exception	http://www.gnu.org/software/classpath/license.html
 org.checkerframework:checker-compat-qual:2.5.3	MIT	The MIT License	http://opensource.org/licenses/MIT
-org.checkerframework:checker-qual:3.43.0	MIT	The MIT License	http://opensource.org/licenses/MIT
 org.commonmark:commonmark-ext-autolink:0.21.0	BSD-2-Clause	BSD 2-Clause License	https://opensource.org/licenses/BSD-2-Clause
 org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0	BSD-2-Clause	BSD 2-Clause License	https://opensource.org/licenses/BSD-2-Clause
 org.commonmark:commonmark-ext-gfm-tables:0.21.0	BSD-2-Clause	BSD 2-Clause License	https://opensource.org/licenses/BSD-2-Clause
