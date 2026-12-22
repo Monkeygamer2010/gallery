@@ -283,10 +283,10 @@ constructor(
   /** Removes an MCP server by its URL from both the current UI state and persistent DataStore. */
   fun removeMcpServer(url: String) {
     viewModelScope.launch(Dispatchers.IO) {
-      // PhoneAgent fork: close its connection and forget its stored auth header.
-      closeClients(_uiState.value.mcpServers.filter { it.mcpServer.url == url }.mapNotNull { it.client })
+      // PhoneAgent fork: forget its stored auth header and close its connection.
       unlessStorageFails { userDataDataStore.updateData { it.toBuilder().removeMcpAuths(url).build() } }
         ?: return@launch // the server stays listed with its login
+      closeClients(_uiState.value.mcpServers.filter { it.mcpServer.url == url }.mapNotNull { it.client })
       mcpServersDataStore.updateData { currentServers ->
         val filtered = currentServers.mcpServerList.filter { it.url != url }
         McpServers.newBuilder().addAllMcpServer(filtered).build()

@@ -461,11 +461,16 @@ fun AgentChatScreen(
                             continuation.resume(Unit)
                           }
                         }
+                        // PhoneAgent fork: Stop also ends the wait for a slow page.
+                        launch {
+                          action.result.join()
+                          if (continuation.isActive) continuation.resume(Unit)
+                        }
                         Log.d(TAG, "Loading skill page")
                         activeWebView.loadUrl(action.url)
                       }
 
-                      // PhoneAgent fork: stopped while the page was loading.
+                      // PhoneAgent fork
                       if (action.result.isCancelled) return@withTimeoutOrNull true
 
                       val loadedOrigin = WebViewUrlPolicy.extractHttpsOrigin(activeWebView.url)

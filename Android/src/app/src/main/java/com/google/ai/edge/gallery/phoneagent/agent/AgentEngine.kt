@@ -281,6 +281,9 @@ object AgentEngine {
       val instance = model.instance as? LlmModelInstance ?: throw AgentError("the model is not loaded.")
       val start = SystemClock.elapsedRealtime()
       val engine = guardOf(instance)
+      // A chat on the same engine may still be in a turn, even waiting in a tool: end it first, or
+      // closing its conversation waits for all of it.
+      instance.runningTurn?.stopAndWait()
       val conversation =
         engine.replace {
           instance.engine.createConversation(
@@ -392,6 +395,7 @@ object AgentEngine {
 
   private fun closeLocked(current: Loaded) {
     loaded = null
+    current.instance.runningTurn?.stopAndWait() // a chat's, on the same engine
     guardOf(current.instance).close()
     if (current.owner.instance === current.instance) current.owner.resetInitialization()
     enginesFlow.value = 0

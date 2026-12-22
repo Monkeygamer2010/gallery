@@ -53,6 +53,12 @@ class ModelFoldersTest {
   }
 
   @Test
+  fun theAppsMigratorUsesThisRule() {
+    val source = File("src/main/java/com/google/ai/edge/gallery/data/ModelStorageMigrator.kt").readText()
+    assertTrue("legacyModelsDir(external = context.getExternalFilesDir(null), chosenNow = getModelStorageDir(context))" in source)
+  }
+
+  @Test
   fun modelsStillMoveWhereInternalStorageIsChosenOnPurpose() {
     val external = folder.newFolder("external")
     val internal = folder.newFolder("internal")

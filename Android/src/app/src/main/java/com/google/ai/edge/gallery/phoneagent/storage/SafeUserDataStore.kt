@@ -51,10 +51,10 @@ import kotlinx.coroutines.delay
 /** What the owner is told when their saved data could not be read or written. */
 enum class StorageTrouble(val message: String) {
   UNAVAILABLE(
-    "Saved chats and logins can't be read or changed right now. Nothing was deleted. " +
-      "If this keeps happening, restart the phone."
+    "Saved chats, prompts and logins can't be read or changed right now. Nothing was deleted. " +
+      "If this keeps happening, free some storage or restart the phone."
   ),
-  SET_ASIDE("Saved chats and logins could not be read any more and start empty. The old file was kept."),
+  SET_ASIDE("Saved chats, prompts and logins could not be read any more and start empty. The old file was kept."),
 }
 
 /**
@@ -74,16 +74,26 @@ internal fun safeUserDataStore(
   onTrouble: (StorageTrouble) -> Unit = {},
 ): DataStore<UserData> {
   val serializer = SafeUserDataSerializer(keys, retryDelaysMs, onTrouble)
-  return DataStoreFactory.create(
-    serializer = serializer,
-    corruptionHandler =
-      ReplaceFileCorruptionHandler {
-        serializer.setAside(file)
-        UserData.getDefaultInstance()
-      },
-    scope = scope,
-    produceFile = { file },
-  )
+  val store =
+    DataStoreFactory.create(
+      serializer = serializer,
+      corruptionHandler =
+        ReplaceFileCorruptionHandler {
+          serializer.setAside(file)
+          UserData.getDefaultInstance()
+        },
+      scope = scope,
+      produceFile = { file },
+    )
+  return object : DataStore<UserData> by store {
+    override suspend fun updateData(transform: suspend (UserData) -> UserData): UserData =
+      try {
+        store.updateData(transform)
+      } catch (e: IOException) { // also a full disk; the old file is still in place
+        onTrouble(StorageTrouble.UNAVAILABLE)
+        throw e
+      }
+  }
 }
 
 private class SafeUserDataSerializer(
@@ -136,15 +146,10 @@ private class SafeUserDataSerializer(
     try {
       inner.writeTo(t, output)
     } catch (e: GeneralSecurityException) {
-      notWritten(e)
+      throw IOException(NOT_ENCRYPTED, e)
     } catch (e: ProviderException) {
-      notWritten(e)
+      throw IOException(NOT_ENCRYPTED, e)
     }
-  }
-
-  private fun notWritten(cause: Exception): Nothing {
-    onTrouble(StorageTrouble.UNAVAILABLE)
-    throw IOException("Could not encrypt; the stored data was left as it is", cause)
   }
 
   /** Moves the unreadable [file] out of the way. If that fails it stays, and so does the error. */
@@ -174,6 +179,7 @@ private class SafeUserDataSerializer(
 
   private companion object {
     const val PREFIX = "v2:"
+    const val NOT_ENCRYPTED = "Could not encrypt; the stored data was left as it is"
   }
 }
 

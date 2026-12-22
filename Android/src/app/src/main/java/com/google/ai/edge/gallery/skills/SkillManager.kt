@@ -333,7 +333,11 @@ internal constructor(
 
         // 6. Assign a fresh per-install ID, clear any orphaned legacy secret, and persist.
         val skillWithId = skill.copy { installId = UUID.randomUUID().toString() }
-        dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skillWithId.name))
+        // PhoneAgent fork, here and twice below: until the stored skills are loaded, that secret can
+        // belong to one of them.
+        if (skillLoaded) {
+          dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skillWithId.name))
+        }
         addSkillInternal(
           skill = skillWithId,
           addToDataStore = true,
@@ -566,7 +570,9 @@ internal constructor(
               SkillNetworkPolicy(context).forget(replaced) // PhoneAgent fork
             }
           }
-          dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skillWithDir.name))
+          if (skillLoaded) { // PhoneAgent fork
+            dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skillWithDir.name))
+          }
           addSkillInternal(
             skill = skillWithDir,
             addToDataStore = false,
@@ -1146,7 +1152,9 @@ internal constructor(
               importDirName = targetImportDirName
               installId = UUID.randomUUID().toString()
             }
-            dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(normalizedName))
+            if (skillLoaded) { // PhoneAgent fork
+              dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(normalizedName))
+            }
             addSkillInternal(
               skill = newSkill,
               addToDataStore = true,

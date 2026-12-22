@@ -57,6 +57,7 @@ class SkillMigrationTest {
         when (method.name) {
           "getAllSkills" -> skills
           "setSkills" -> write { @Suppress("UNCHECKED_CAST") (args[0] as List<Skill>).let { skills = it.toList() } }
+          "addSkill" -> write { skills = listOf(args[0] as Skill) + skills }
           "readSecret" -> secrets[args[0]]
           "saveSecret" -> write { secrets[args[0] as String] = args[1] as String }
           "deleteSecret" -> write { secrets.remove(args[0]) }
@@ -128,6 +129,29 @@ class SkillMigrationTest {
     load(disk)
     assertNothingLost(disk)
     assertEquals("the old keys are cleaned up", emptyList<String>(), disk.secrets.keys.filter { it.startsWith("skill___") })
+  }
+
+  @Test
+  fun aRenamedSkillLosesItsNetworkSwitchAndTheOthersKeepTheirs() {
+    val disk = disk()
+    val (first, second) = disk.skills
+    for (skill in listOf(first, second)) allowed[networkKey(skill)] = true
+    load(disk)
+    assertEquals(mapOf(networkKey(second) to true), allowed)
+  }
+
+  private fun networkKey(skill: Skill) = SkillPaths.networkKey(skill.name, skill.builtIn, skill.importDirName, skill.skillUrl)
+
+  /** The chat opens without skills when their secrets can't be read; one can be added even then. */
+  @Test
+  fun aSkillAddedBeforeTheMigrationLeavesTheOldSecretsAlone() {
+    val disk = disk()
+    runBlocking { SkillManager(disk.repository, context) { null }.saveSkillEdit(-1, "weather", "d", "i", emptyMap()) }
+    load(disk) // the next start
+    val (added, stored) = disk.skills.filter { "weather" in it.name }
+    assertEquals(listOf("weather-2", "weather"), listOf(added.name, stored.name))
+    assertEquals("skills/c", stored.importDirName)
+    assertEquals(listOf(null, "secret c"), listOf(disk.secrets[added.secretKey()], disk.secrets[stored.secretKey()]))
   }
 
   @Test

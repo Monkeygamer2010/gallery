@@ -257,7 +257,8 @@ fun SettingsDialog(
               OutlinedButton(
                 onClick = {
                   modelManagerViewModel.clearAccessToken()
-                  hfToken = null
+                  // PhoneAgent fork: what is stored now, in case it couldn't be cleared.
+                  hfToken = modelManagerViewModel.getTokenStatusAndData().data
                 },
                 enabled = curHfToken != null,
               ) {

@@ -40,6 +40,7 @@ import com.google.ai.edge.gallery.data.markInitialized
 import com.google.ai.edge.gallery.data.resetInitialization
 import com.google.ai.edge.gallery.data.supportModelBenchmark
 import com.google.ai.edge.gallery.phoneagent.engine.RunningTurn
+import com.google.ai.edge.gallery.phoneagent.engine.endWith
 import com.google.ai.edge.gallery.runtime.CleanUpListener
 import com.google.ai.edge.gallery.runtime.EXTRA_CONTEXT_MAX_OUTPUT_TOKENS
 import com.google.ai.edge.gallery.runtime.LlmConversationInstance
@@ -112,12 +113,18 @@ data class LlmModelInstance(
   var runningTurn: RunningTurn? = null
     private set
 
+  /** PhoneAgent fork: the job the tools of the turn that is sent next run under. */
+  @Volatile var toolJob: Job? = null
+
   /** PhoneAgent fork: called before a message is sent; the caller ends the turn. */
-  fun startTurn(conversation: Conversation): RunningTurn =
-    RunningTurn {
+  fun startTurn(conversation: Conversation): RunningTurn {
+    val tools = toolJob
+    return RunningTurn {
+        tools?.cancel() // a tool that waits for the owner or a server would keep the turn alive
         synchronized(conversationLock) { if (conversation.isAlive) conversation.cancelProcess() }
       }
       .also { runningTurn = it }
+  }
 
   override fun sendMessage(prompt: String, maxOutputTokens: Int?): Message {
     val conversation = requireConversation()
@@ -662,7 +669,6 @@ object LlmChatModelHelper : LlmModelHelper {
           }
 
           override fun onDone() {
-            turn?.end() // PhoneAgent fork
             if (isEphemeral) {
               closeEphemeralConversationOnce()
             } else {
@@ -677,7 +683,6 @@ object LlmChatModelHelper : LlmModelHelper {
           }
 
           override fun onError(throwable: Throwable) {
-            turn?.end() // PhoneAgent fork
             closeEphemeralConversationOnce()
             if (throwable is CancellationException) {
               // Native cancellation via cancelProcess() completed on the worker thread; finalize
@@ -700,7 +705,7 @@ object LlmChatModelHelper : LlmModelHelper {
               onError("Error: ${throwable.message}")
             }
           }
-        },
+        }.let { turn?.endWith(it) ?: it }, // PhoneAgent fork
         finalExtraContext,
         maxOutputToken = maxOutputTokens,
       )

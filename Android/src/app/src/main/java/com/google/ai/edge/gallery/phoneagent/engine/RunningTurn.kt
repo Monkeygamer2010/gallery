@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.phoneagent.engine
 
+import com.google.ai.edge.litertlm.MessageCallback
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -41,3 +42,17 @@ class RunningTurn(private val cancel: () -> Unit) {
     return true
   }
 }
+
+/** [callback] with the end of the turn reported first, whichever way it ends. */
+fun RunningTurn.endWith(callback: MessageCallback): MessageCallback =
+  object : MessageCallback by callback {
+    override fun onDone() {
+      end()
+      callback.onDone()
+    }
+
+    override fun onError(throwable: Throwable) {
+      end()
+      callback.onError(throwable)
+    }
+  }

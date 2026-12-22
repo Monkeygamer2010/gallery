@@ -186,6 +186,30 @@ class SafeUserDataStoreTest {
   }
 
   @Test
+  fun aFullDiskIsReportedAndLeavesTheFileAlone() = runBlocking {
+    saveChat("mine")
+    val before = file.readBytes()
+    val store = restart()
+    assertEquals(listOf("mine"), chats(store.data.first()))
+    // The store writes a new file next to the old one first; a folder in its place stops it.
+    val inTheWay = File(folder.root, "user_data.pb.tmp/x").apply { parentFile!!.mkdirs(); createNewFile() }
+    assertUnavailable { store.updateData { it.toBuilder().clearChatSessions().build() } }
+    assertEquals(listOf(StorageTrouble.UNAVAILABLE), troubles.toList())
+    assertArrayEquals(before, file.readBytes())
+    inTheWay.parentFile!!.deleteRecursively()
+    assertEquals(listOf("mine"), chats(restart().data.first()))
+  }
+
+  /** The app has to use this store, not the one that replaces the file. */
+  @Test
+  fun theAppUsesThisStore() {
+    val module = File("src/main/java/com/google/ai/edge/gallery/di/AppModule.kt").readText()
+    val userData = module.substringAfter("fun provideUserDataDataStore(").substringBefore("@Provides")
+    assertTrue("safeUserDataStore(" in userData)
+    assertFalse("ReplaceFileCorruptionHandler" in module)
+  }
+
+  @Test
   fun anUnreadableFileIsMovedAsideAndTheAppStartsEmpty() = runBlocking {
     val damage = listOf<() -> Unit>(
       { keys.key = FakeKeys.newKey() },

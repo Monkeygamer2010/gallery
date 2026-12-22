@@ -28,6 +28,7 @@ import com.google.ai.edge.gallery.tools.SensitiveDataGuard
 import com.google.ai.edge.gallery.tools.ToolDispatcher
 import com.google.ai.edge.gallery.tools.ToolExecutionContext
 import com.google.ai.edge.gallery.tools.ToolsProvider
+import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.litertlm.Contents
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -225,6 +226,7 @@ open class DefaultAgentRuntimeExecutor(
         var streamOpen = true
         val turnJob = SupervisorJob() // PhoneAgent fork, here and in the copy below
         toolTurn.getAndSet(turnJob)?.cancel()
+        (curModel.instance as? LlmModelInstance)?.toolJob = turnJob
         val turnToolContext =
           session.toolExecutionContext.copy(
             turnJob = turnJob,

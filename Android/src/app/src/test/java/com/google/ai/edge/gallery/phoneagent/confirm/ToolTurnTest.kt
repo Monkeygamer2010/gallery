@@ -22,15 +22,20 @@ import com.google.ai.edge.gallery.agent.AgentRequest
 import com.google.ai.edge.gallery.agent.AgentRuntimeConfig
 import com.google.ai.edge.gallery.agent.DefaultAgentRuntimeExecutor
 import com.google.ai.edge.gallery.agent.sessions.LlmSessionManager
+import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.mcp.McpServersProvider
 import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.skills.SkillsProvider
 import com.google.ai.edge.gallery.tools.AskInfoToolAction
 import com.google.ai.edge.gallery.tools.AskMcpToolCallPermissionAction
 import com.google.ai.edge.gallery.tools.AskSensitiveDataPermissionAction
 import com.google.ai.edge.gallery.tools.CallJsToolAction
+import com.google.ai.edge.gallery.tools.LoadSkillTool
 import com.google.ai.edge.gallery.tools.RequestPermissionToolAction
 import com.google.ai.edge.gallery.tools.RunIntentTool
+import com.google.ai.edge.gallery.tools.RunJsTool
+import com.google.ai.edge.gallery.tools.RunMcpTool
 import com.google.ai.edge.gallery.tools.RuntimeToolDispatcher
 import com.google.ai.edge.gallery.tools.RuntimeToolsProvider
 import com.google.ai.edge.gallery.tools.SensitiveDataGuard
@@ -38,6 +43,7 @@ import com.google.ai.edge.gallery.tools.SensitiveDataRequest
 import com.google.ai.edge.gallery.tools.SensitiveDataType
 import com.google.ai.edge.gallery.tools.ToolAction
 import com.google.ai.edge.gallery.tools.ToolActionName
+import com.google.ai.edge.gallery.tools.ToolDefinition
 import com.google.ai.edge.gallery.tools.ToolExecutionContext
 import java.lang.reflect.Proxy
 import java.util.concurrent.CompletableFuture
@@ -83,7 +89,7 @@ class ToolTurnTest {
 
       override suspend fun getAvailableSkills() = listOf(calendar).also { skillsAsked++ }
 
-      override suspend fun loadSkill(skillName: String) = calendar
+      override suspend fun loadSkill(skillName: String) = calendar.also { skillsAsked++ }
     }
 
   private val tool = RunIntentTool(ContextWrapper(null), skills)
@@ -92,7 +98,7 @@ class ToolTurnTest {
   private fun callTool(): CompletableFuture<Map<String, String>> =
     CompletableFuture.supplyAsync { tool.runIntent("read_calendar_events", "{}") }
 
-  private fun assertStopped(call: CompletableFuture<Map<String, String>>) {
+  private fun assertStopped(call: CompletableFuture<*>) {
     try {
       fail("the tool went on: ${call.get(5, TimeUnit.SECONDS)}")
     } catch (e: Exception) {
@@ -102,15 +108,37 @@ class ToolTurnTest {
 
   private fun nextQuestion() = runBlocking { withTimeout(5_000) { channel.receive() } } as ConfirmToolCallAction
 
+  /** Every tool of the chat, not only the one the other tests use. */
   @Test
   fun aToolWithoutARunningTurnDoesNotStart() {
+    val noStorage =
+      Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DataStoreRepository::class.java)) { _, method, _ ->
+        throw AssertionError("a stopped tool used stored data (${method.name})")
+      } as DataStoreRepository
+    val noServers =
+      object : McpServersProvider {
+        override val mcpServers
+          get() = throw AssertionError("a stopped tool looked for a server")
+      }
+    val js = RunJsTool(skills, noStorage, isNetworkAllowed = { true })
+    val mcp = RunMcpTool(noServers, skills, "t")
+    val load = LoadSkillTool(skills)
+    val calls =
+      listOf<Pair<ToolDefinition, () -> Any>>(
+        tool to { tool.runIntent("read_calendar_events", "{}") },
+        js to { js.runJs("read-calendar-events", "index.html", "{}") },
+        mcp to { mcp.runMcpTool("https://mcp.example", "tool", "{}") },
+        load to { load.loadSkill("read-calendar-events") },
+      )
     val ended = Job().apply { cancel() }
-    for (turn in listOf(null, ended)) {
-      tool.executionContext = ToolExecutionContext("t", SensitiveDataGuard(), channel, turnJob = turn)
-      assertStopped(callTool())
+    for ((definition, call) in calls) {
+      for (turn in listOf(null, ended)) {
+        definition.executionContext = ToolExecutionContext("t", SensitiveDataGuard(), channel, turnJob = turn)
+        assertStopped(CompletableFuture.supplyAsync { call() })
+      }
+      definition.executionContext = null
+      assertStopped(CompletableFuture.supplyAsync { call() })
     }
-    tool.executionContext = null
-    assertStopped(callTool())
     assertTrue("nobody was asked", channel.isEmpty)
     assertEquals(0, skillsAsked)
   }

@@ -16,6 +16,9 @@
 
 package com.google.ai.edge.gallery.phoneagent.engine
 
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,6 +55,37 @@ class RunningTurnTest {
     assertTrue("$after", after >= 2)
     Thread.sleep(50)
     assertEquals("no cancel after giving up", after, cancels.get())
+  }
+
+  @Test
+  fun theEnginesLastCallbackEndsTheTurnBeforeAnyoneElseHears() {
+    val heard = mutableListOf<String>()
+    for (last in listOf<(MessageCallback) -> Unit>({ it.onDone() }, { it.onError(IllegalStateException("x")) })) {
+      val turn = RunningTurn { heard += "cancel" }
+      val callback =
+        turn.endWith(
+          object : MessageCallback {
+            override fun onMessage(message: Message) = Unit
+
+            // An ended turn needs no cancel and no waiting.
+            override fun onDone() = turn.stopAndWait(timeoutMs = 0).let { heard += "done $it" }
+
+            override fun onError(throwable: Throwable) = turn.stopAndWait(timeoutMs = 0).let { heard += "error $it" }
+          }
+        )
+      last(callback)
+    }
+    assertEquals(listOf("done true", "error true"), heard)
+  }
+
+  /** Without it every New chat after an upstream sync would wait half a minute for a turn long over. */
+  @Test
+  fun theChatHelperEndsEveryTurnItStarts() {
+    val source = File("src/main/java/com/google/ai/edge/gallery/ui/llmchat/LlmChatModelHelper.kt").readText()
+    val send = source.substringAfter("instance.startTurn(conversation)")
+    assertTrue("turn?.endWith(it)" in send)
+    assertTrue("turn?.end()" in send.substringAfter("} catch (e: Exception) {"))
+    assertEquals("a new sender needs its own end", 2, source.split("startTurn(conversation)").size - 1)
   }
 
   @Test

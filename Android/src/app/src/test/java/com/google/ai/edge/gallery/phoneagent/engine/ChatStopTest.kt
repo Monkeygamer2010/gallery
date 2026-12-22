@@ -24,9 +24,13 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ToolManager
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +56,29 @@ class ChatStopTest {
     reset.join(5_000)
     instance.runningTurn?.end()
     assertFalse("Stop waited for the lock", waited)
+  }
+
+  @Test
+  fun stopEndsTheTurnAndItsTools() {
+    val tools = Job()
+    instance.toolJob = tools
+    val turn = instance.startTurn(conversation)
+    instance.toolJob = Job() // the next turn's, which this stop must not touch
+    LlmChatModelHelper.stopResponse(model)
+    runBlocking { withTimeout(5_000) { tools.join() } }
+    turn.end()
+    assertTrue(tools.isCancelled)
+    assertFalse(instance.toolJob!!.isCancelled)
+  }
+
+  /** Phone Agent can take over an engine a chat is still using (a task from the tile). */
+  @Test
+  fun phoneAgentEndsAChatsTurnBeforeItTakesTheEngine() {
+    val source = File("src/main/java/com/google/ai/edge/gallery/phoneagent/agent/AgentEngine.kt").readText()
+    val step = source.substringAfter("suspend fun step(").substringBefore("suspend fun endRun(")
+    assertTrue(step.indexOf("runningTurn?.stopAndWait()") in 0 until step.indexOf("engine.replace {"))
+    val close = source.substringAfter("private fun closeLocked(")
+    assertTrue(close.indexOf("runningTurn?.stopAndWait()") in 0 until close.indexOf(".close()"))
   }
 
   /** Without the native library both fail once they touch the conversation, which is when they end. */
