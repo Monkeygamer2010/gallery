@@ -1550,8 +1550,6 @@ prompts on screen; anything that needs a download; the idle network check.
 
 ### Follow-ups, not fixed here
 
-- Upstream now takes a lock around closing and cancelling a conversation because "a cancel racing a
-  close crashes natively". Phone Agent's own engine wrapper doesn't take it. Phone test step 8.
 - A model list saved by **Refresh model list** in an older build still wins over the bundled one, so
   the two dropped models stay listed until the list is refreshed or reset.
 - Files of a model that is no longer listed stay on the phone with no button to delete them.
@@ -1576,12 +1574,14 @@ prompts on screen; anything that needs a download; the idle network check.
    GPU, ask again. Expect: answers both times, no crash. Send: roughly how long each answer took.
 6. **Quick Settings tile.** Do: start "Who wrote The Name of the Rose?" from the tile. Expect: it runs
    on the tile model. Send: the run log's first line.
-7. **One engine loaded.** Do: open AI Chat on a model and send a message, then start a Phone Agent
-   task. Expect: the chat's model is closed first; the measurements show one engine's memory. Send:
+7. **One engine loaded.** Do: open AI Chat on Gemma-4-E2B and send a message, then start a Phone Agent
+   task on Gemma-4-E4B. Expect: the chat's model is closed first; the measurements show one engine's memory. Send:
    Copy measurements.
 8. **Stop during an answer.** Do: start a Phone Agent task and tap Stop while the model is thinking;
-   do that three times. Then in AI Chat ask for a long story and leave the chat while it writes.
-   Expect: no crash. Send: how many times it crashed, if at all.
+   do that three times. Start one more, open PhoneAgent, swipe Back and open Phone Agent with the
+   other model. Then in AI Chat ask for a long story and leave the chat while it writes. Expect: no
+   crash; the run you switched away from ends and says that another model was opened. Send: how many
+   times it crashed, if at all, and the reason that run shows.
 9. **Agent Chat tool calls.** Do: Agent Chat, ask "What is the hash of hello?", then ask it to add a
    calendar event for tomorrow at 10. Expect: the hash comes from the calculate-hash skill; the event
    asks **Allow once** before anything opens, and one question is enough. Send: what it asked and
@@ -1590,8 +1590,8 @@ prompts on screen; anything that needs a download; the idle network check.
     Wikipedia lookup in the same chat, with that skill's Allow network on. Expect: PhoneAgent asks
     before reading, and before the network skill runs. Send: the prompts you saw, in order.
 11. **Your own skills.** Do: if you imported any skill, open the skill list. Expect: your skills and
-    their secrets are there; one that has the same name as a built-in skill is gone; data a skill's
-    page had saved starts empty. Send: what is missing, or "no imported skills".
+    their secrets are there; one whose name looks like another skill's now ends in "-2" and is switched
+    off; data a skill's page had saved starts empty. Send: what is missing, or "no imported skills".
 12. **Mobile Actions and Tiny Garden.** Do: turn on the flashlight in Mobile Actions, plant one seed in
     Tiny Garden. Expect: both work. Send: any error text.
 13. **MediaPipe tiles.** Do: Scrapbook's Magic touch on one photo, a Smart Album search, one Video
@@ -1607,6 +1607,30 @@ prompts on screen; anything that needs a download; the idle network check.
 17. **Idle network, 15 minutes.** Do: with PCAPdroid capturing PhoneAgent only, leave PhoneAgent idle
     for 15 minutes (open, then in the background). Expect: no connection from PhoneAgent. Send: the
     connection list, or "none".
+18. **Stop while a skill runs.** Do: Agent Chat, turn on Allow network for query-wikipedia, ask for a
+    Wikipedia summary, allow it and tap Stop while the skill is running. Wait ten seconds. Then open
+    History and tap New chat, twice in a row, and ask something else. Expect: nothing more appears
+    after Stop, no question pops up, the screen never freezes and the new chat answers. Send: what
+    appeared after Stop, if anything.
+19. **A task from the tile while the chat asks.** Do: Agent Chat on Gemma-4-E4B, "What is on my calendar
+    today?", and leave the question open. Start a task from the Quick Settings tile. Afterwards go back
+    to Agent Chat. Expect: the task starts within a few seconds and its Stop works; the old question is
+    gone. Send: only if it hangs or the question is still there.
+20. **Our own links.** Do: download a small model, close PhoneAgent (swipe it away) when it is finished
+    and tap the notification. Expect: PhoneAgent opens on that model or on the model manager. Send:
+    only if it opens somewhere else.
+
+### Audit of the merge, before it was installed (2026-12-22)
+
+Nine independent reviews of the merged code, a second reviewer for every serious finding, and two
+more for the fixes. Fixed, each with a test: Stop, New chat and leaving while a chat tool runs; a
+freeze when Stop met a reset; unloading or switching Phone Agent's model during a run; stored chats
+and logins after a keystore error; custom skills with look-alike names; intents MainActivity keeps;
+and five small ones. What and why: `docs/DECISIONS.md`, "Audit of the merge". Test steps 7, 8 and 11
+changed and 18 to 20 are new.
+
+- Tests: 225 → **280** (253 app, 4 telemetry-stub, 23 build-logic), none failing. The new ones were checked to fail without the fixes.
+- Guard and APK check: pass, nothing added to the allowlist.
 
 ### Next step
 

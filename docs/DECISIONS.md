@@ -654,8 +654,9 @@ never upstream `main`".
   logins, system prompts) is read as before and written back encrypted, with a key in the phone's
   keystore, the first time something in it changes.
 - **Custom skills** get an installation id on first load, and their secrets move to a key that
-  includes it. A custom skill whose name collides with a built-in one, or is invalid, is removed
-  with its secrets. What a skill's page saved in web storage starts empty, because its web address
+  includes it. A custom skill whose name looks like another skill's ("My Notes", "my-notes") or is
+  invalid is kept under a free name ("My Notes-2"), switched off and without network, with its files
+  and secret; upstream deletes it. What a skill's page saved in web storage starts empty, because its web address
   changed.
 - **Models stay where they are.** Upstream's move to internal storage applies only to some Pixel 10
   and 11 builds. The Gemma 4 entries of the list are identical, so downloads still match.
@@ -664,8 +665,28 @@ never upstream `main`".
   token reads fail. Android allows the install (versionCode 46 on both), so nothing warns.
   Installing this build again brings everything back. Clearing the app's storage also fixes it but
   deletes the models.
-- An unreadable file is replaced by an empty one in the new build (upstream's choice), so a damaged
-  keystore would lose chats and tokens rather than crash.
+- **A keystore error never costs data.** Upstream takes every keystore error for a damaged file and
+  replaces the file with an empty one. Here the file stays, the next access tries again and a notice
+  says so; only a file that is really unreadable (wrong content, or its key is gone for good) is moved
+  aside, and the app starts empty.
+
+### Audit of the merge (2026-12-22)
+
+Independent reviews of the merged code before it was installed. What was fixed, with tests:
+
+- **Stop in chats with tools.** Since LiteRT-LM 0.21.0 a tool runs after the engine's own task has
+  ended, and a cancel that comes then is dropped. Stop is now repeated until the turn has ended
+  (`RunningTurn`), every tool runs inside its turn (`ToolTurn`), and a question of a stopped turn is
+  withdrawn. A tool the model calls while a chat is being summarized is refused: there is no turn then.
+- **Stop never waits on the main thread** for the lock that a reset or clean-up holds.
+- **Phone Agent's engine:** every call that makes, starts, cancels or frees a native object holds one
+  lock (`EngineGuard`). Opening another model in Phone Agent ends a run that still uses the old one.
+- **Stored data and custom skills:** as above.
+- **Links:** MainActivity keeps nothing from an incoming intent except a link sent to our own
+  non-exported alias.
+- **Smaller:** no question about a reminder this build can't set; skill files with brackets in their
+  names work again; paths a skill page chooses are not logged; models move to internal storage only
+  where upstream means to; the APK check also refuses MediaPipe's decision tasks.
 
 ## Signing (set up 2026-11-17)
 

@@ -187,6 +187,12 @@ upstream, `git diff --numstat 8f9a716 HEAD`):
   `assets/skills/`. Upstream now does what our edits to `SkillExtensions.kt` and to the Wikipedia
   skills' pages did, so those are upstream's again.
 - `ui/common/ConfigDialog.kt`: the button that opens Google's text-to-speech installer does nothing.
+- Fixes from the audit of the 1.0.25 merge also touch: `MainActivity.kt` (intents are cleaned),
+  `di/AppModule.kt` (`safeUserDataStore`), `data/ChatSessionRepository.kt`,
+  `data/SystemPromptRepository.kt`, `data/DataStoreRepository.kt`, `data/ModelStorageMigrator.kt`,
+  `skills/SkillManager.kt` (`SkillNameCollisions`), `agent/DefaultAgentRuntimeExecutor.kt`,
+  `tools/ToolDefinition.kt` and the four tools (`inTurn`), `ui/llmchat/LlmChatModelHelper.kt`
+  (`RunningTurn`), `customtasks/agentchat/AgentChatScreen.kt`, `ui/common/chat/ChatViewModel.kt`.
 - Other tasks: `customtasks/mobileactions/` (three files), `customtasks/tinygarden/TinyGardenScreen.kt`,
   `services/photolibrary/PhotoLibraryService.kt`.
 - Deleted in Phase 0 and still deleted: `FcmMessagingService.kt`, `notifications/*`,
@@ -227,6 +233,11 @@ conflict again:
   nothing in 0.21.0 any more.
 - **A test that calls upstream code may hit an Android stub that returns null** (`Uri.encode`). The
   tests have their own small `android.net.Uri`.
+- **Read what the engine does between two calls, not only its API.** 0.21.0 kept every signature but
+  moved the tools behind the engine's own task, and Stop was lost while a tool ran. `EngineApiTest`
+  pins the order; if it fails after a bump, look at `RunningTurn` and `ToolTurn`.
+- **Upstream's migrations are written for upstream's data.** Compare them with what our last build
+  allowed (skill names) and with what happens when a step fails (keystore, full disk, a kill).
 - **A push cancels the branch's running CI build**, and then its APK is never published. Wait for a
   build whose APK is needed.
 - **New speech code arrives in shared files.** 1.0.25 needed more stand-ins (`finishAndSend`,

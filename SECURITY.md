@@ -104,6 +104,8 @@ privacy of sites the browser visits during a task (they see a normal private-bro
   locks or settings of this app.
 - **[done]** Tool calls are executed by our code (LiteRT-LM manual tool calling), which validates
   every call before it touches the phone.
+- **[done]** In the chats, a tool runs only inside its turn: after Stop no tool of that turn starts and
+  its open questions can't be answered any more.
 - **[done]** Elements are referenced by ids from the last screen read, never by coordinates.
   Right before acting, the screen is read again and the action runs only if the id still names
   the same element.
@@ -153,8 +155,9 @@ privacy of sites the browser visits during a task (they see a normal private-bro
 
 ### Entry points
 - **[done]** Upstream's exported `com.google.ai.edge.gallery://` deep link is gone; app links are
-  accepted only through a non-exported alias. AppAuth's exported OAuth redirect activity is removed
-  while Hugging Face login is not configured.
+  accepted only through a non-exported alias, and MainActivity drops everything else an intent
+  carries. AppAuth's exported OAuth redirect activity is removed while Hugging Face login is not
+  configured.
 - **[done]** Tasks start only from text the owner types in the app or in the Quick Settings popup
   (handed over in memory, never in an intent). Deep links and intents from other apps can't start
   a task: the popup and the run service are not exported, and only the system can bind the tile.
@@ -174,7 +177,8 @@ privacy of sites the browser visits during a task (they see a normal private-bro
 - **[done, upstream 1.0.25]** Chats, the Hugging Face token, skill secrets and MCP logins
   (`user_data.pb`) are encrypted with a key in the phone's keystore, from the first time the file is
   written. An older build can't read the encrypted file (`docs/DECISIONS.md`, "Upstream sync
-  1.0.25").
+  1.0.25"). A keystore error leaves the file alone; an unreadable file is moved aside, not
+  overwritten.
 
 ## Known residual risks
 
