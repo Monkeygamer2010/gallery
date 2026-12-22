@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.DownloadForOffline
+import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material3.Icon
@@ -88,12 +89,21 @@ fun StatusIcon(
         }
 
         ModelDownloadStatusType.FAILED ->
-          Icon(
-            Icons.Rounded.Error,
-            tint = Color(0xFFAA0000),
-            contentDescription = stringResource(R.string.cd_download_failed_icon),
-            modifier = Modifier.size(MODEL_INFO_ICON_SIZE),
-          )
+          if (downloadStatus.isQueuedDownloadStatus()) {
+            Icon(
+              Icons.Rounded.Downloading,
+              tint = MaterialTheme.customColors.modelInfoIconColor,
+              contentDescription = stringResource(R.string.cd_download_queued_icon),
+              modifier = Modifier.size(MODEL_INFO_ICON_SIZE),
+            )
+          } else {
+            Icon(
+              Icons.Rounded.Error,
+              tint = Color(0xFFAA0000),
+              contentDescription = stringResource(R.string.cd_download_failed_icon),
+              modifier = Modifier.size(MODEL_INFO_ICON_SIZE),
+            )
+          }
 
         ModelDownloadStatusType.IN_PROGRESS ->
           Icon(
@@ -101,6 +111,16 @@ fun StatusIcon(
             contentDescription = stringResource(R.string.cd_downloading_icon),
             modifier = Modifier.size(MODEL_INFO_ICON_SIZE),
           )
+
+        ModelDownloadStatusType.PARTIALLY_DOWNLOADED ->
+          if (downloadStatus.isPaused(model)) {
+            Icon(
+              Icons.Outlined.PauseCircle,
+              tint = MaterialTheme.customColors.modelInfoIconColor,
+              contentDescription = stringResource(R.string.cd_download_paused_icon),
+              modifier = Modifier.size(MODEL_INFO_ICON_SIZE),
+            )
+          }
 
         ModelDownloadStatusType.UNAVAILABLE ->
           Icon(

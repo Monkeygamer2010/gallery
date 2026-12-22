@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.agentchat
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.skills.getDisplayName
+import kotlinx.coroutines.launch
 
 private const val TAG = "AGAddSkillFromLocalImportDialog"
 
@@ -63,13 +67,15 @@ private const val TAG = "AGAddSkillFromLocalImportDialog"
 fun AddSkillFromLocalImportDialog(
   skillManagerViewModel: SkillManagerViewModel,
   onDismissRequest: () -> Unit,
-  onSuccess: () -> Unit,
+  onSuccess: (Skill) -> Unit,
 ) {
   val uiState by skillManagerViewModel.uiState.collectAsState()
   val validating = uiState.validating
   val validationError = uiState.validationError
   val directoryUri = uiState.importDirectoryUri
-  var showReplaceSkillConfirmationDialog by remember { mutableStateOf(false) }
+  var pendingReplaceDirectoryUri by remember { mutableStateOf<Uri?>(null) }
+  var checkingExistingSkill by remember { mutableStateOf(false) }
+  val coroutineScope = rememberCoroutineScope()
 
   val context = LocalContext.current
 
@@ -134,7 +140,10 @@ fun AddSkillFromLocalImportDialog(
                 overflow = TextOverflow.Ellipsis,
               )
             }
-            IconButton(onClick = { directoryPickerLauncher.launch(null) }) {
+            IconButton(
+              enabled = !validating && !checkingExistingSkill,
+              onClick = { directoryPickerLauncher.launch(null) },
+            ) {
               Icon(
                 Icons.Outlined.FileOpen,
                 contentDescription = stringResource(R.string.cd_pick_file),
@@ -150,8 +159,8 @@ fun AddSkillFromLocalImportDialog(
           }
         }
 
-        // Show spinner when validating.
-        if (validating) {
+        // Show spinner when validating or checking for an existing skill.
+        if (validating || checkingExistingSkill) {
           Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             CircularProgressIndicator(
               modifier = Modifier.size(20.dp),
@@ -168,16 +177,28 @@ fun AddSkillFromLocalImportDialog(
             OutlinedButton(onClick = onDismissRequest) { Text(stringResource(R.string.cancel)) }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
-              enabled = directoryUri != null,
+              enabled = directoryUri != null && !checkingExistingSkill && !validating,
               onClick = {
-                directoryUri?.let { uri ->
-                  if (skillManagerViewModel.checkLocalSkillExisted(uri)) {
-                    showReplaceSkillConfirmationDialog = true
+                val uri = directoryUri ?: return@Button
+                if (checkingExistingSkill || validating) {
+                  return@Button
+                }
+                checkingExistingSkill = true
+                coroutineScope.launch {
+                  val existed =
+                    try {
+                      skillManagerViewModel.checkLocalSkillExisted(uri)
+                    } finally {
+                      checkingExistingSkill = false
+                    }
+                  if (existed) {
+                    pendingReplaceDirectoryUri = uri
                   } else {
                     skillManagerViewModel.validateAndAddSkillFromLocalImport(
-                      onSuccess = {
+                      directoryUri = uri,
+                      onSuccess = { importedSkill ->
                         onDismissRequest()
-                        onSuccess()
+                        onSuccess(importedSkill)
                       },
                       onValidationError = {},
                     )
@@ -193,19 +214,20 @@ fun AddSkillFromLocalImportDialog(
     }
   }
 
-  if (showReplaceSkillConfirmationDialog) {
+  pendingReplaceDirectoryUri?.let { replaceUri ->
     AlertDialog(
-      onDismissRequest = { showReplaceSkillConfirmationDialog = false },
+      onDismissRequest = { pendingReplaceDirectoryUri = null },
       title = { Text(stringResource(R.string.replace_skill_dialog_title)) },
       text = { Text(stringResource(R.string.replace_skill_dialog_content)) },
       confirmButton = {
         Button(
           onClick = {
-            showReplaceSkillConfirmationDialog = false
+            pendingReplaceDirectoryUri = null
             skillManagerViewModel.validateAndAddSkillFromLocalImport(
-              onSuccess = {
+              directoryUri = replaceUri,
+              onSuccess = { importedSkill ->
                 onDismissRequest()
-                onSuccess()
+                onSuccess(importedSkill)
               },
               onValidationError = {},
             )
@@ -215,7 +237,7 @@ fun AddSkillFromLocalImportDialog(
         }
       },
       dismissButton = {
-        OutlinedButton(onClick = { showReplaceSkillConfirmationDialog = false }) {
+        OutlinedButton(onClick = { pendingReplaceDirectoryUri = null }) {
           Text(stringResource(R.string.cancel))
         }
       },

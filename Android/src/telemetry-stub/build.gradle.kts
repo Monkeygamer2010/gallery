@@ -21,7 +21,7 @@ plugins { alias(libs.plugins.android.library) }
 
 android {
   namespace = "com.google.ai.edge.gallery.phoneagent.telemetrystub"
-  compileSdk { this.version = release(37) { minorApiLevel = 0 } }
+  compileSdk { this.version = release(37) { minorApiLevel = 1 } }
   defaultConfig { minSdk = 31 }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11

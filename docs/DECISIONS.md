@@ -28,7 +28,13 @@ it by editing this file.
 - New code lives under `com.google.ai.edge.gallery.phoneagent`. No Kotlin package rename.
 - Upstream files get small, appended blocks only. Rename touches only applicationId, label and
   icon (plus the visible title strings).
-- Keep `versionName` (1.0.20) and the pinned LiteRT-LM version unless a change is required.
+- `versionName` is the upstream tag plus a PhoneAgent suffix (`1.0.25-phoneagent.1` since the
+  1.0.25 sync), never the plain tag. Keep the pinned LiteRT-LM version (0.21.0) unless a change is
+  required.
+- Upstream features the fork doesn't ship stay in the tree at upstream's paths but out of the
+  build: one exclusion list (`Android/src/app/phoneagent-excluded-sources.txt`) and inert
+  stand-ins for the types the rest of upstream's code refers to (`app/src/phoneagentStandins`).
+  Recipe for the next sync: `docs/UPSTREAM_SYNC.md`.
 - Keep LICENSE and the upstream file headers. NOTICE lists the fork's changes.
 - Upstream's model list (`ALLOWLIST_BASE_URL` + versionName) knows nothing about our task id. The
   PhoneAgent task lists `Gemma-4-E4B-it` (default) and `Gemma-4-E2B-it` in `modelNames`, and
@@ -151,11 +157,13 @@ it by editing this file.
 
 - Build from `Android/src` with `./gradlew assembleDebug`. No device here: unit-test pure logic
   and hand the owner on-device checklists.
-- `.github/workflows/build-apk.yml` builds on push to the branch and publishes the APK to a
-  rolling pre-release. Build type `ci` (applicationIdSuffix `.dev`) is signed from secrets
-  `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, falling back to the debug key
-  while they are unset (the owner adds them later; don't ask). Real release keys never go on
-  GitHub.
+- `.github/workflows/build-apk.yml` builds on push to `claude/phone-agent**` and
+  `upstream-sync-**` and publishes the APK to a rolling pre-release: `phoneagent-ci` for the main
+  build branch (`claude/phone-agent-ik31nz`) only, `phoneagent-ci-next` for `upstream-sync-1.0.25`,
+  `phoneagent-ci-sync` for every other branch.
+  Build type `ci` (applicationIdSuffix `.dev`) is signed with the owner's key from the repository
+  secrets `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (set 2026-11-17; see
+  "Signing" below). A run without them still builds and tests, but publishes nothing.
 
 ## Assumptions made in Phase 0 (change any by editing here)
 
@@ -177,7 +185,7 @@ it by editing this file.
 - Upstream workflows `build_android.yaml` and `static.yml` are switched to manual-only
   (`workflow_dispatch`) so upstream syncs into `main` don't trigger them.
 - CI caches its debug signing key (Actions cache, not the repo) so successive CI APKs update in
-  place until the owner adds the signing secrets.
+  place until the owner adds the signing secrets. (Superseded on 2026-11-17: see "Signing".)
 - The README gets a short fork header above upstream's unchanged text; the full rewrite is Phase 6.
 - Upstream's first-run Google terms-of-service dialog and Gemma terms links are left as is for now
   (open question for Phase 6).
@@ -414,3 +422,358 @@ Assumptions (change any by editing here):
 - **CI:** pushes that change only `docs/` or Markdown files outside `Android/src` don't build.
 - **Spike:** "Copy tree" copies the converted tree as JSON (no password values; clipboard marked
   sensitive), so real screens can become test fixtures.
+
+## Upstream sync 1.0.23 (decisions and assumptions; change any by editing here)
+
+The owner asked for the merge as its own pass: no Phase 3, no agent changes, no new features.
+Recipe and file list: `docs/UPSTREAM_SYNC.md`.
+
+- **Tag:** `1.0.23` (`9cb31cf`, 2026-11-04), the newest tag. Upstream `main` is 31 untagged commits
+  further (to 2026-11-15; its source says 1.0.24). They add no library, permission, host or
+  analytics event, but they are not a tag, so they are not taken.
+- **Which branch is "main":** the owner's main build is `claude/phone-agent-ik31nz` (it publishes
+  `phoneagent-ci`); the repository's `main` is upstream's base `8f5f2a0`. The sync branch
+  `upstream-sync-1.0.23` starts from `claude/phone-agent-ik31nz` at `87e2f2e` (no commits after it).
+  Neither branch is changed by this pass.
+- **Merge:** a real merge commit (`76aea47`), 104 upstream commits, 15 textual conflicts.
+
+### Hard conflicts
+
+- **Model manager** (`ui/modelmanager/ModelManagerViewModel.kt`). *Upstream:* speech and
+  "supplementary" models (text-to-speech and speech recognition settings, a speech model
+  repository, voice preview), the ML Kit speech runtimes, a download planner, the mobile-data
+  confirmation, a network state provider, a paused state for partial downloads, and a startup step
+  (`processPendingDownloads`) that re-attaches to queued work and resumes partial downloads.
+  *Ours:* the login service created only when a login starts; one engine at a time (Phone Agent's
+  engine closed before another model loads, other models closed before Phone Agent loads); the
+  model list from cache or the bundled snapshot; AICore models skipped; nothing re-queued at
+  startup; Resume on tap. *Resolved:* upstream's file with our blocks. The allowlist loop also
+  skips the `MLKIT_SPEECH` and `MLKIT_ASR` runtimes and every speech model; the startup step keeps
+  upstream's watching and cancelling but its resume loop is removed; upstream's Resume button
+  replaces ours; the speech parts compile against inert stand-ins. Our lifecycle rules win
+  wherever they meet upstream's: `initializeModel` still starts with the one-engine hook,
+  `onCleared` disposes the login service only if one was created.
+- **The two download files** (`data/DownloadRepository.kt`, `worker/DownloadWorker.kt`).
+  *Upstream:* a rework: resume over HTTP Range, reconnects when a connection stalls, partial
+  downloads reported as paused, zip extraction moved to `DownloadZipExtractor.kt`, a storage check
+  before unzipping, analytics events. *Ours (Phase 0.1):* the token stored and sent only for
+  Hugging Face https addresses; work from an earlier app process never runs; a "wait for a network"
+  constraint. *Resolved:* upstream's files with our rules on top: the token rule (also first in
+  upstream's header helper), the session id in each request and a session tag on each work item
+  (work from an earlier process is refused and cancelled at the next start), a scheduler rerun ends
+  the download, left paused (`DownloadPolicy.isSchedulerRerun`), and files are written only inside
+  the models folder. The network constraint is **not** re-applied: it made WorkManager restart a
+  download by itself when the network came back. Upstream's own check refuses to start a download
+  without a connection.
+- **The dictation file upstream moved** (`ui/common/textandvoiceinput/HoldToDictateViewModel.kt`
+  to `ui/common/asr/`). *Upstream:* moved it and switched it to its speech engines. *Ours:*
+  dictation only with an on-device recognizer. *Resolved:* upstream's moved file, unchanged and out
+  of the build with the rest of the voice features; our edit is dropped (there is no dictation),
+  and the stand-in's `dictationAvailable = false` keeps our unchanged check in `TextAndVoiceInput.kt`
+  working.
+- **The AICore helper we removed** (`runtime/aicore/AICoreModelHelper.kt`). *Upstream:* changed it.
+  *Ours:* deleted in Phase 0. *Resolved:* upstream's file is back in the tree, with
+  `AICoreModelDownloader.kt`, and out of the build, so later upstream edits merge cleanly.
+- **Analytics** (`Analytics.kt`). *Upstream:* a `GalleryAnalytics` wrapper (`logEvent`,
+  `logGalleryEvent`, collection switch, test hooks) around Firebase Analytics, and new events.
+  *Ours:* Firebase removed. *Resolved:* upstream's wrapper, its delegate typed as the no-op
+  `NoOpAnalytics` from `:telemetry-stub` and always null, so every event goes nowhere. Firebase is
+  not on the classpath, so a direct Firebase call fails the build; the guard keeps it off.
+
+Other conflicts: the version catalog and app build file (ML Kit, `androidx.xr.projected` and
+MediaPipe tasks-audio not declared; `androidx.pdf` declared), `gradle.properties` (ours), the
+manifest (ours: no `GlassesTapActivity`, no package-visibility entries for text-to-speech or the
+glasses service), `GalleryApplication` (no Firebase, notifications or text-to-speech callbacks;
+upstream's isolated-process check kept), `SettingsDialog` (no speech engine switcher, no Firebase
+switch), `GalleryNavGraph` (ours plus upstream's imports), `ModelDownloadGates` (our login guard
+moved there), and the download status UI and `DownloadAndTryButton` (upstream's versions, whose
+paused state with Resume and Discard replaces our "(paused)" label and button).
+
+### Left out of the build
+
+- **Voice** (text-to-speech, speech recognition, dictation: ML Kit GenAI speech, MediaPipe
+  tasks-audio, the system's speech services) and the **XR language teacher** (glasses, ML Kit
+  schema, `androidx.xr.projected`). The product has no voice, and each needs its own privacy
+  review. **AICore** stays out as before.
+- How: the exclusion list, a filtered copy of `src/main/java` and `src/main/assets` for the build
+  (KSP sees every file in a source folder), and stand-ins (`*StandIns.kt`) with the excluded names.
+  Entry points removed in marked blocks: the model manager's speech-models tab row
+  (`GlobalModelManager`), the XR task's lines in the config dialog (`ModelPageAppBar`), the speech
+  engine switcher in Settings. The XR task is never registered (its module is excluded), so it has
+  no card, route, featured slot or model.
+- What that removes from the app: read-aloud buttons, banner and auto-play in chats; the
+  dictation button in the chat input; hold-to-dictate in Tiny Garden and Mobile Actions (text
+  only); the config sheet's Audio tab and its promo; the speech models tab and the 7 speech models
+  of the 1.0.23 list; the speech engine setting; the XR language teacher and its assets.
+  **Correction (audit, 2026-11-18):** an earlier version said "the microphone in the chat input".
+  The chat microphone stays: **Record audio clip** (AI Chat and Agent Chat **+** menu) and the
+  **Audio Scribe** tile record the microphone for the on-device model, with `RECORD_AUDIO`; Mobile
+  Actions and Tiny Garden still ask for that permission on open. See "Open decisions".
+- Also out: `data/SpeechEngineError.kt` and `ui/common/SpeechEngineErrorDialog.kt` (only excluded
+  code used them; the dialog held a Play Store link).
+- Assumption: unused strings of the excluded features and one vector icon stay in the resources
+  (text only, no code or links; excluding them would mean editing upstream's `strings.xml`).
+
+### Downloads, model list, telemetry
+
+- **No automatic download:** a download starts only from a tap. Nothing resumes at startup, after a
+  restart of the app, when the network returns, or when the system reruns the work; a stopped
+  download shows as paused until the owner taps Resume (or Discard). Assumption: within one tapped
+  download, upstream's reconnect after a stalled connection stays (same file, same address, while
+  that download runs).
+- **Archives** (`phoneagent/downloads/ZipPolicy.kt`, marked blocks in `DownloadZipExtractor.kt`
+  and `DownloadWorker.kt`): upstream already refused entries outside the unzip folder. The unzip
+  folder itself (a model-list field) must be inside the model's folder; an archive is checked
+  before anything is written (at most 20,000 entries and 16 GiB unpacked, no entry above 1 MiB
+  compressed more than 100 to 1, no entry that replaces a file of the model or names the same file
+  as another, ignoring case); while unpacking, an entry its directory doesn't list, or more bytes
+  than declared for an entry or in all, stop it; a refused archive is deleted with the files and
+  folders unpacked from it (audit fixes, 2026-11-18).
+- **Model list:** the bundled snapshot is upstream's `1_0_23` list (required by the versionName). It
+  keeps the 11 models of `1_0_20` byte for byte and adds 7 speech models, all skipped.
+- **Telemetry:** upstream's new events (model import, downloads, buttons) go to the no-op wrapper.
+- **MediaPipe stays pinned** (audit of the sync, 2026-11-18): `tasks-vision` 1.0.0 and
+  `tasks-retrieval` 1.1.0 (`tasks-core` 1.1.0), the versions the main build shipped, not upstream's
+  1.2.0. MediaPipe 1.2.0's `libmediapipe_tasks_jni.so` contains a native Clearcut usage-stats
+  uploader (`https://play.googleapis.com/log`, sent through `java.net.HttpURLConnection` over JNI)
+  that the Java telemetry stub cannot reach. The merged code builds and passes its tests against
+  the older versions. A newer MediaPipe is taken only after its native libraries, in every ABI,
+  pass the APK check's native rules (`docs/UPSTREAM_SYNC.md`).
+
+### Versions, signing, CI
+
+- **versionName** `1.0.23-phoneagent.1` (`-ci` added by the ci build type).
+- **versionCode stays 46**, the main build's. Upstream's 52 is not taken. Builds of both branches
+  then install over each other in both directions (Android refuses only a lower versionCode). A
+  rising versionCode would make the main APK a downgrade of the sync APK until the sync is
+  merged. To make versionCode rise across branches from then on, CI could derive it from the run
+  number once the main branch carries this workflow.
+- **LiteRT-LM stays 0.18.0.** Upstream moved to 0.18.1 for `maxOutputToken` on `sendMessage` and
+  `sendMessageAsync`; 0.18.0 already has it, and the merged code compiles and passes against it.
+- **Signing:** until the signing secrets existed, each branch signed with its own cached debug key,
+  so the sync APK and the main APK didn't install over each other. Resolved on 2026-11-17: one key
+  signs both pre-releases (see "Signing").
+- **CI:** sync branches build and publish to `phoneagent-ci-sync`; only the main build branch
+  publishes to `phoneagent-ci`. The build-logic tests run before the guard. Upstream's workflows are
+  unchanged in 1.0.23 and stay manual-only.
+
+### Kept from upstream as it is
+
+- PDF attachments in chats (`androidx.pdf`): the document is rendered on the phone by a service in
+  an isolated process (no network permission there), not exported.
+- Session persistence and context compaction (`LlmSessionManager`): they use the conversation of the
+  loaded model; no new engine is created anywhere (every engine and model-load call site is the same
+  as before the merge).
+- The paused-download UI, the mobile-data confirmation, the no-connection message, the network
+  monitor (connectivity callbacks during a download, no traffic of its own), upstream's home layout.
+
+## Upstream sync 1.0.25 (decisions and assumptions; change any by editing here)
+
+The owner asked for a second merge-only pass: tag `1.0.25`, then upstream `main` up to `8f9a716`
+for LiteRT-LM 0.21.0. No Phase 3, no agent changes, and the open audit findings are not fixed here.
+This pass replaces two older rules on the owner's word: the LiteRT-LM 0.18.0 pin, and "merge a tag,
+never upstream `main`".
+
+- **Merges:** `d7abf1c` (tag `1.0.25`, `f5f3ba33`, 124 commits, 27 conflicts) and a second merge of
+  `8f9a716` (2 commits, 1 conflict). Upstream has nothing newer. Two merges, so a problem can be
+  traced to the app code or to the engine.
+- **LiteRT-LM in two steps.** The tag's own version, 0.20.1, depends on `litert-api` 2.4.1, which
+  pulls in Google Play's AI delivery library (`com.google.android.play:ai-delivery`,
+  `asset-delivery`, `core-common`) and `play-services-basement`/`-tasks`. The guard refused it. The
+  first merge therefore keeps 0.18.0, against which the merged code compiles unchanged; 0.21.0's
+  `litert-api` 2.5.0 has dropped that dependency.
+- **Where both sides have a rule, both run.** Our confirmation comes first, on every call; then
+  upstream's new prompt where it covers more. Upstream's "allow for this conversation" never
+  replaces our per-call question.
+
+### Conflicts
+
+- **Tools** (`RunIntentTool`, `RunJsTool`, `RunMcpTool`). *Upstream:* a consent prompt before
+  calendar reads, before third-party skills and skills with secrets, a warning once calendar data is
+  in the conversation, intents only for enabled built-in skills, MCP tools named by server.
+  *Ours:* a confirmation on every side effect, network skill and MCP call; the skill network
+  switch; path checks; no logging of data. *Resolved:* both. After our OK for an intent, upstream's
+  prompt for the same call is skipped, but its "calendar data was read" mark is set, so its later
+  warnings still come.
+- **Skills** (`SkillExtensions`, `SkillManager`, `GalleryWebView`, the skill pages and sheets).
+  *Upstream:* each imported skill gets its own folder and web origin, secrets are kept per
+  installation, names that look like a built-in skill are refused, camera and microphone are
+  refused. *Ours:* no network unless switched on, no app-private files, path rules.
+  *Resolved:* upstream's isolation with our request filter in front (`SkillPaths`,
+  `SkillWebViewSandbox` now know the per-skill hosts).
+- **Agent Chat** (`AgentChatScreen.kt`): upstream's session skills and slash skills; our MCP
+  disconnect when the screen goes away and our confirmation dialog, which now also answers "no" when
+  the screen is closed under it.
+- **Model manager, downloads** (`ModelManagerViewModel`, `DownloadRepository`, `DownloadWorker`):
+  upstream's file with our blocks, as in 1.0.23. Upstream's wait for a model that is still being
+  cleaned up is kept, after our one-engine hook.
+- **Navigation** (`GalleryNavGraph`): upstream's deep-link routing is compiled, but only links from
+  inside the app reach it. There is no notifications route.
+- **Build files and manifest:** ours, plus upstream's two optional OpenCL library names, compileSdk
+  37.1, AGP 9.1.1 and the Compose BOM.
+- **`ddp_benchmark.yaml`** is deleted, as asked. Its instrumentation tests
+  (`app/src/androidTest/.../ddp/`) came along; they are not in the APK and CI doesn't run them.
+
+### Left out of the build
+
+- **Decision Lab and Photo Check** (`customtasks/decisionlab`, `customtasks/photocheck`): they need
+  MediaPipe `tasks-decision` 1.2.3 and ML Kit's decision API, and Photo Check downloads its
+  segmenter from `storage.googleapis.com`.
+- **Voice, XR, AICore:** as in 1.0.23, including upstream's new system-speech language support and
+  the button that opened Google's text-to-speech installer.
+- **`schedule-notification` skill:** upstream changed it, so it is now in the tree and on the
+  exclusion list instead of deleted.
+- **Deep links:** the `aiedgegallery://` scheme, the `developers.google.com/edge/gallery/open` link
+  filter and the two speech `<queries>` are not in the manifest. The APK check would refuse them.
+
+### LiteRT-LM 0.21.0
+
+- **Tool calls of the Phone Agent are unchanged.** "LLGuidance by default" replaces the engine's
+  older, closed grammar library, and either one works only in a conversation created while
+  `ExperimentalFlags.enableConversationConstrainedDecoding` is on. The default is off in 0.18.0 and
+  0.21.0, and Phone Agent never turns it on. The model writes its call freely, the engine parses it
+  (`automaticToolCalling = false`) and Phone Agent's code checks it. `EngineApiTest` fails if a
+  later version changes the default.
+- **Agent Chat, Mobile Actions and Tiny Garden** do turn it on, as upstream does, so their tool
+  calls are now shaped by LLGuidance. The old grammar library is gone from the engine, so this can't
+  be switched back.
+- **ModelSync** (downloads model updates over HTTP) is a class in the library that does nothing
+  until an app calls it. No class in the app or in any other library names it; `EngineApiTest` scans
+  for that. Its native half has no network functions and asks Java for every byte.
+- **Native libraries:** `liblitertlm_jni.so` no longer contains WebGPU and TensorFlow Lite and is
+  half the size; three new libraries come with it (`libLiteRt.so`, `libLiteRtClGlAccelerator.so`,
+  `liblitert_jni.so`). None imports a network function. The APK check stopped on 8 new strings in
+  them; the owner saw the list and approved exactly those on 2026-12-22 (`docs/LEARNINGS.md`).
+- **Java 25 class files:** the engine's classes are compiled for Java 25. The APK build handles
+  that. Unit tests run on Java 21, so they get a copy of that one jar with the version number
+  lowered (`app/build.gradle.kts`).
+
+### User data and going back
+
+- **Encrypted user data.** `user_data.pb` (chats, the Hugging Face token, skill secrets, MCP
+  logins, system prompts) is read as before and written back encrypted, with a key in the phone's
+  keystore, the first time something in it changes.
+- **Custom skills** get an installation id on first load, and their secrets move to a key that
+  includes it. A custom skill whose name looks like another skill's ("My Notes", "my-notes") or is
+  invalid is kept under a free name ("My Notes-2"), switched off and without network, with its files
+  and secret; upstream deletes it. What a skill's page saved in web storage starts empty, because its web address
+  changed.
+- **Models stay where they are.** Upstream's move to internal storage applies only to some Pixel 10
+  and 11 builds. The Gemma 4 entries of the list are identical, so downloads still match.
+- **Going back to an older build is not safe** once this build has saved a chat, token or secret:
+  the older build can't read the encrypted file and has no fallback, so chats, chat history and
+  token reads fail. Android allows the install (versionCode 46 on both), so nothing warns.
+  Installing this build again brings everything back. Clearing the app's storage also fixes it but
+  deletes the models.
+- **A keystore error never costs data.** Upstream takes every keystore error for a damaged file and
+  replaces the file with an empty one. Here the file stays, the next access tries again and a notice
+  says so; only a file that is really unreadable (wrong content, or its key is gone for good) is moved
+  aside, and the app starts empty.
+
+### Audit of the merge (2026-12-22)
+
+Independent reviews of the merged code before it was installed. What was fixed, with tests:
+
+- **Stop in chats with tools.** Since LiteRT-LM 0.21.0 a tool runs after the engine's own task has
+  ended, and a cancel that comes then is dropped. Stop is now repeated until the turn has ended
+  (`RunningTurn`), every tool runs inside its turn (`ToolTurn`), and a question of a stopped turn is
+  withdrawn. A tool the model calls while a chat is being summarized is refused: there is no turn then.
+- **Stop never waits on the main thread** for the lock that a reset or clean-up holds.
+- **Phone Agent's engine:** every call that makes, starts, cancels or frees a native object holds one
+  lock (`EngineGuard`). Opening another model in Phone Agent ends a run that still uses the old one.
+- **Stored data and custom skills:** as above.
+- **Links:** MainActivity keeps nothing from an incoming intent except a link sent to our own
+  non-exported alias.
+- **Smaller:** no question about a reminder this build can't set; skill files with brackets in their
+  names work again; paths a skill page chooses are not logged; models move to internal storage only
+  where upstream means to; the APK check also refuses MediaPipe's decision tasks.
+
+## Signing (set up 2026-11-17)
+
+- **One key for every CI build.** The owner's keystore signs both pre-releases, `phoneagent-ci`
+  (main build) and `phoneagent-ci-sync` (other branches). With the same applicationId
+  (`io.github.monkeygamer2010.phoneagent.dev`) and versionCode (46), a build of either branch
+  installs over the other in both directions.
+- **Certificate SHA-256** (public): `9A:A9:A0:CF:36:8E:49:CA:81:24:10:DE:5C:EC:F1:31:2D:9E:78:C2:12:E8:45:DE:D9:4C:7D:EB:5A:5E:D5:57`.
+  The workflow pins it (`RELEASE_CERT_SHA256`); change it only together with the key.
+- **Where the key lives:** only in the owner's password manager and in four repository secrets,
+  `KEYSTORE_B64` (the keystore file, base64), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`.
+  Never in the repository, a CI artifact, a log or a release.
+- **How CI uses it** (the sync branch's workflow since `a202ac0`; the main branch gets it with the
+  merge): one step decodes the keystore into a private temp folder, re-signs Gradle's APK with
+  `apksigner` (scheme v2, as Gradle signs) and deletes the keystore on every exit; a cleanup step at
+  the end of the job deletes it again even when the job failed. No Gradle step has a secret in its
+  environment (they build with a throwaway debug key). **Correction (audit, 2026-11-18):** an
+  earlier version said Gradle and its plugins "never see a secret". That holds for the
+  environment only: the signing step runs on the same runner, as the same user, right after the
+  build, and the runner removes leftover processes only at the end of the job, so a compromised
+  build dependency could still reach the keystore or the passwords. A separate signing job that
+  runs no repository code would close this; not done yet (no workflow changes in the fix pass).
+  The certificate's SHA-256
+  is printed in the log and in the pre-release notes. An APK whose certificate isn't the pinned one
+  fails the build and is never published; without the secrets a run compiles and tests but uploads
+  and publishes nothing. When a secret looks wrong, the error names which one without printing it.
+  Until the merge, the main branch's older workflow passes the secrets to the Gradle build, which
+  signs with the same key.
+- **Losing the key:** Android installs an update only when it is signed with the same key. A lost
+  key means a new one, a new pinned certificate, and every installed copy uninstalled once, which
+  deletes downloaded models, settings, the accessibility enablement and the tile.
+- **Secrets are masked everywhere.** GitHub replaces every secret's value with `***` in the logs
+  and drops a job output that contains one. The key alias is a word in the package, branch and tag
+  names, so it shows as `***` in many log lines, and the workflow passes only neutral values
+  ("main" or "sync", "release" or "throwaway", the certificate) from the build job to the publish
+  job. Keeping `KEY_ALIAS` as a plain repository variable instead of a secret would avoid the
+  masking; it is the owner's choice.
+- Local builds (`./gradlew assembleCi`) still sign with the keystore named by
+  `PHONEAGENT_KEYSTORE_FILE` plus the three passwords, or else the debug key; they are not published.
+
+## Audit of the upstream sync (2026-11-18): fixes and decisions
+
+The audit of `upstream-sync-1.0.23` at `4c38e44` and its fix pass. Findings and resolutions:
+`docs/LEARNINGS.md`, "Audit of the 1.0.23 sync and fix pass".
+
+- **MediaPipe pinned** to the main build's versions (see "Downloads, model list, telemetry").
+- **Native-library rules** in the APK check: every URL, host name, Java networking class and
+  telemetry word in a native library's strings must be on `ApkRules.NATIVE_ALLOWLIST` for that
+  library, each entry with its reason. The list started empty; what the pinned build needs was
+  added: the NDK compiler's version string, documentation and bug links in LiteRT-LM's and
+  MediaPipe's error messages, JSON Schema identifiers, protobuf type-URL prefixes, a build-machine
+  name in a build path, a Go package name in a protobuf descriptor, `android/net/Uri`, and TFLite's
+  hooks into Play services' TFLite logger in `libsqlite_vector_store_jni.so` (tasks-retrieval
+  1.1.0, also on the main build). Assumption: those hooks are inert here, because they call a Java
+  object that only Play services' TFLite library can supply, and that library is forbidden and
+  absent. If the owner doesn't want even dormant hooks, Smart Album and Video Moment Finder (the
+  users of tasks-retrieval) would have to leave the build.
+- **Archives:** two entries for the same file, or for names that differ only in case, refuse the
+  archive (the models folder is on case-folding shared storage, and a later entry would silently
+  replace an earlier one). The ratio cap is 100 to 1 for entries above 1 MiB: Smart Album's
+  `samples.zip` (photos), the only archive in the model list, is far below it.
+- **Licence page:** closing it ends the pending download and drops the licence refusal from the
+  model's status, so the next tap on Download tries again with the stored token; upstream
+  restarted the download by itself.
+- **AppAuth's redirect activity** is removed from the manifest until Hugging Face login is
+  configured; restore it together with a real client id and redirect.
+- **Source sets:** only the filtered `src/main`, `src/phoneagentStandins` and test source sets are
+  allowed. The debug-only exported components (`androidx.compose.ui.tooling.PreviewActivity`,
+  `androidx.activity.ComponentActivity`) stay explicit in `ApkRules.APPROVED_EXPORTED_DEBUG`.
+- **JVM unit tests** let framework stubs return defaults (`unitTests.isReturnDefaultValues`):
+  upstream's extractor logs a malformed archive and goes on, as it does on a phone.
+- **Final size check before rename (audit N9): not done**, recorded as a known gap
+  (`docs/UPSTREAM_SYNC.md`). The worker gets only the download's total, not each file's size, and
+  the model list's sizes are not confirmed exact (several are multiples of 4 KiB); a wrong size
+  would make a good download unusable.
+
+## Open decisions (the owner's)
+
+- **The chat microphone.** Record audio clip (AI Chat, Agent Chat), the Audio Scribe tile and the
+  `RECORD_AUDIO` permission are in the build: on-device only, but they record speech for the model
+  to understand, which a strict "no voice" reading excludes. Mobile Actions and Tiny Garden ask for
+  the permission on open and show nothing without it, although nothing in them records any more.
+  Options: keep and document as an on-device exception; or remove (marked blocks: no audio picker
+  in the chat input, Audio Scribe not registered, no microphone gate in Mobile Actions and Tiny
+  Garden, `RECORD_AUDIO` removed from the manifest and from the APK check's approved set). Not
+  changed in the fix pass.
+- **The signing job.** Move signing to a separate job that never runs repository code (and the
+  secrets to a protected environment), and bring the new workflow to `claude/phone-agent-ik31nz`
+  before any further push there. Not changed in the fix pass (no workflow changes).
+

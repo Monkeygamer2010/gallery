@@ -97,8 +97,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- PhoneAgent fork: upstream's com.google.ai.edge.gallery:// deep link filter is
-                 removed, so other apps and web pages cannot open a task or pre-fill a prompt.
+            <!-- PhoneAgent fork: upstream's deep link filters are removed (the
+                 com.google.ai.edge.gallery:// scheme and, since 1.0.25, the aiedgegallery://
+                 scheme and the developers.google.com links), so other apps and web pages cannot
+                 open a task or pre-fill a prompt.
                  The app's own notifications open these links through InternalLinks below. -->
         </activity>
 
@@ -188,6 +190,14 @@
             tools:node="merge">
         </service>
 
+        <!-- PhoneAgent fork: AppAuth's exported OAuth redirect activity is removed. Hugging Face
+             login isn't configured in this build (placeholder client id and redirect), so the
+             activity would only be an entry point other apps and web pages can open. Restore it
+             together with a real login configuration (docs/SECURITY.md). -->
+        <activity
+            android:name="net.openid.appauth.RedirectUriReceiverActivity"
+            tools:node="remove" />
+
         <!-- PhoneAgent privacy contract (docs/NETWORK.md): no WebView usage metrics, no Safe
              Browsing lookups. -->
         <meta-data
@@ -196,12 +206,19 @@
         <meta-data
             android:name="android.webkit.WebView.EnableSafeBrowsing"
             android:value="false" />
+        <!-- PhoneAgent fork, upstream sync 1.0.23: upstream's GlassesTapActivity (XR Language
+             Teacher) is not declared; that feature is out of the build. -->
         <uses-native-library android:name="libvndksupport.so" android:required="false"/>
         <uses-native-library android:name="libOpenCL.so" android:required="false"/>
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false"/>
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false"/>
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libedgetpu_litert.so" android:required="false" />
         <uses-native-library android:name="libedgetpu_util.so" android:required="false"/>
         <uses-native-library android:name="libedgetpu_client.google.so" android:required="false"/>
     </application>
 
+    <!-- PhoneAgent fork, upstream syncs 1.0.23 and 1.0.25: upstream's package-visibility entries
+         for speech recognition and text-to-speech engines and the XR glasses service are not
+         declared; the voice features and the XR Language Teacher are out of the build. -->
 </manifest>

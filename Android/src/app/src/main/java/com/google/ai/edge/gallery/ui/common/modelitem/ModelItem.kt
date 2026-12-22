@@ -20,6 +20,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Model
@@ -106,23 +107,54 @@ fun ModelItem(
   tosViewModel: TosViewModel? = null,
   showProgressIndicator: Boolean = true,
   canShowTryIt: Boolean = true,
+  /** Whether to show the "Best overall" badge for a model shown without a task. */
+  showBestOverallBadge: Boolean = false,
+  /**
+   * Whether the model's download status drives the card's status line, unavailability panel, and
+   * action menu. `false` for models whose state the caller renders itself through [statusContent]
+   * and [extraContent].
+   */
+  usesDownloadStatus: Boolean = true,
+  /** Replaces the download status line under the model name when set. */
+  statusContent: (@Composable () -> Unit)? = null,
   extraContent: (@Composable () -> Unit)? = null,
+  /** Optional model or variant name to highlight with a primary border pulse. */
+  highlightedModelName: String? = null,
 ) {
-  val modelManagerUiState by modelManagerViewModel.uiState.collectAsState()
-  val downloadStatus by remember {
-    derivedStateOf { modelManagerUiState.modelDownloadStatus[model.name] }
-  }
+  val modelManagerUiState by modelManagerViewModel.uiState.collectAsStateWithLifecycle()
+  // Only this model's download status is read, so other models' download progress doesn't
+  // recompose this item. Keyed by the model name because lazy lists may reuse this item for
+  // another model.
+  val downloadStatus by
+    remember(model.name, usesDownloadStatus) {
+      derivedStateOf {
+        if (usesDownloadStatus) modelManagerUiState.modelDownloadStatus[model.name] else null
+      }
+    }
 
   val isBestOverall = model.bestForTaskIds.contains(task?.id ?: "")
-  var isExpanded by remember { mutableStateOf(expanded ?: isBestOverall) }
+  var isExpanded by remember(model.name, expanded) { mutableStateOf(expanded ?: isBestOverall) }
 
   val isDownloadFailed = downloadStatus?.status == ModelDownloadStatusType.FAILED
+  val cardShape = RoundedCornerShape(size = 12.dp)
+  val isCardHighlighted = highlightedModelName == model.name && modelVariants.isEmpty()
 
   var boxModifier =
     modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(size = 12.dp))
+      .clip(cardShape)
       .background(color = MaterialTheme.customColors.taskCardBgColor)
+      .then(
+        if (isCardHighlighted) {
+          Modifier.border(
+            width = 2.dp,
+            color = MaterialTheme.colorScheme.primary,
+            shape = cardShape,
+          )
+        } else {
+          Modifier
+        }
+      )
   val expandedStateDesc =
     stringResource(if (isExpanded) R.string.cd_expanded else R.string.cd_collapsed)
   boxModifier =
@@ -163,6 +195,8 @@ fun ModelItem(
           isExpanded = isExpanded,
           modifier = Modifier.fillMaxWidth(),
           showModelSizeAndDownloadProgressLabel = modelVariants.isEmpty(),
+          showBestOverallBadge = showBestOverallBadge,
+          statusContent = statusContent,
         )
         // Model action menu (benchmark, delete), and button to expand/collapse button at the right.
         Row(verticalAlignment = Alignment.Top, modifier = Modifier.align(Alignment.TopEnd)) {
@@ -352,6 +386,8 @@ fun ModelItem(
                     )
                   }
 
+                  val variantShape = RoundedCornerShape(12.dp)
+                  val isVariantHighlighted = highlightedModelName == variantModel.name
                   val containerModifier =
                     Modifier.fillMaxWidth()
                       .sharedElement(
@@ -361,8 +397,19 @@ fun ModelItem(
                           ),
                         animatedVisibilityScope = this,
                       )
-                      .clip(RoundedCornerShape(12.dp))
+                      .clip(variantShape)
                       .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                      .then(
+                        if (isVariantHighlighted) {
+                          Modifier.border(
+                            width = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = variantShape,
+                          )
+                        } else {
+                          Modifier
+                        }
+                      )
                       .padding(vertical = 12.dp, horizontal = 16.dp)
 
                   if (targetShowColumnLayout) {

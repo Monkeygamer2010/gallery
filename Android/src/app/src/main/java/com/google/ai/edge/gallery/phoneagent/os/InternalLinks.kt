@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.phoneagent.os
 
 import android.content.Context
 import android.content.Intent
+import androidx.core.net.toUri
 
 /**
  * Non-exported alias of MainActivity (AndroidManifest.xml). The main activity is exported because
@@ -33,3 +34,20 @@ fun internalLink(context: Context, intent: Intent): Intent =
 /** True when the intent came in through the internal-links alias. */
 val Intent.isInternalLink: Boolean
   get() = component?.className == INTERNAL_LINKS_ALIAS
+
+/**
+ * The link MainActivity may keep from an intent sent to [componentClass], or null to keep nothing:
+ * only the non-exported alias may carry one.
+ */
+internal fun linkToKeep(componentClass: String?, link: String?): String? =
+  link?.takeIf { componentClass == INTERNAL_LINKS_ALIAS }
+
+/**
+ * A new intent with only the component and, for an internal link, that link. Everything else is left
+ * behind unread: libraries act on an intent's extras too, and any app can start the launcher
+ * activity. Nothing in this app reads them.
+ */
+fun Intent.withOnlyInternalLink(): Intent {
+  val link = linkToKeep(component?.className, dataString)?.toUri()
+  return Intent(if (link == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW, link).setComponent(component)
+}

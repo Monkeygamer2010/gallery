@@ -32,10 +32,7 @@ The upstream README follows unchanged.
 
 AI Edge Gallery is the premier destination for running the world's most powerful open-source Large Language Models (LLMs) on your mobile device. Experience high-performance Generative AI directly on your hardware—fully offline, private, and lightning-fast.
 
-**Now Featuring: [EmbeddingGemma 2](https://developers.googleblog.com/google-ai-edge-with-embeddinggemma-2/)**
-
-The latest version brings official support for the newly released EmbeddingGemma 2 model. With this release, we bring cutting edge, multimodal semantic search running 100% on your device. Try out these new capabilities in our new features Instant Media Search and Video Moment Finder.
-
+**Now Featuring: [MedGemma 2](https://developers.googleblog.com/bringing-health-ai-to-the-edge-with-medgemma-2/) and [DecisionLab](https://developers.googleblog.com/on-device-structured-decisions-in-google-ai-edge-gallery/)**
 
 | **Install the app today from Google Play** | **Install the app today from App Store** | **Download for macOS** |
 | :--- | :--- | :--- |
@@ -46,20 +43,26 @@ For users without Google Play access, install the apk from the [**latest release
 
 ## App Preview
 
-<img width="480" alt="01" src="https://github.com/user-attachments/assets/d6edaadf-42be-4c87-a902-3fc96b09efde" />
-<img width="480" alt="02" src="https://github.com/user-attachments/assets/e597ae4c-8d32-4428-a267-8ac8f7e41a61" />
-<img width="480" alt="03" src="https://github.com/user-attachments/assets/c05ccc3b-628e-47d1-a635-8516fced08fa" />
-<img width="480" alt="04" src="https://github.com/user-attachments/assets/fc86b3f8-1eae-4199-be36-43b9f51c4f0b" />
-<img width="480" alt="05" src="https://github.com/user-attachments/assets/a22b5e2c-c456-483e-bf52-fe30d64d64e9" />
-<img width="480" alt="06" src="https://github.com/user-attachments/assets/4d0cf0ca-6806-40e2-990e-dc7d02d31b4e" />
-<img width="480" alt="07" src="https://github.com/user-attachments/assets/3390ddc1-7e38-4f03-9df3-aa9d1fe05df0" />
-<img width="480" alt="08" src="https://github.com/user-attachments/assets/222b66fd-6d39-4680-ab2c-cd695ceaeba4" />
+<img width="480" alt="01" src="https://github.com/user-attachments/assets/a636ecb9-cb78-4366-98b4-812f612e89ac" />
+<img width="480" alt="02" src="https://github.com/user-attachments/assets/15d2cc64-2455-4bc2-893f-e645cea8b3f2" />
+<img width="480" alt="03" src="https://github.com/user-attachments/assets/969b85a5-2d40-4836-a462-1a774e220fe1" />
+<img width="480" alt="04" src="https://github.com/user-attachments/assets/6dff5767-cd01-49f2-8e76-06b5585148a4" />
+<img width="480" alt="05" src="https://github.com/user-attachments/assets/b9b7c929-6190-487c-82d6-85739b5ffd6c" />
+<img width="480" alt="06" src="https://github.com/user-attachments/assets/93caccf5-64d5-4ca5-86bc-031b67658d05" />
+<img width="480" alt="07" src="https://github.com/user-attachments/assets/0e069f29-b2f1-47c2-854a-39e5c7654781" />
+<img width="480" alt="08" src="https://github.com/user-attachments/assets/4cc47bae-df50-4269-8e73-da98c0b75183" />
 
 ## ✨ Core Features
 
 * **Agent Skills**: Transform your LLM from a conversationalist into a proactive assistant. Use the Agent Skills tile to augment model capabilities with tools like Wikipedia for fact-grounding, interactive maps, and rich visual summary cards. You can even load modular skills from a URL or browse community contributions on GitHub Discussions.
 
-* **AI Chat with Thinking Mode**: Engage in fluid, multi-turn conversations and toggle the new Thinking Mode to peek "under the hood." This feature allows you to see the model’s step-by-step reasoning process, which is perfect for understanding complex problem-solving. Note: Thinking Mode currently works with supported models, starting with the Gemma 4 family.
+* **AI Chat with ASR & TTS**: Talk to your model instead of typing. Tap the mic button to dictate your message with on-device speech recognition, and tap the speaker on any reply (or turn on auto-play) to hear it read aloud. Choose your speech recognition and text-to-speech engines, voices, and languages in the chat's Audio settings.
+
+* **Biosafety Docs Demo**: Explore fixed example questions grounded in the CDC/NIH biosafety manual (BMBL) using EmbeddingGemma-2 on-device semantic retrieval.
+
+* **Decision Lab**: Experience real-time on-device decision making—from playing AI Dino Run to checking photo requirements in a single pass.
+
+* **XR Language Teacher**: Learn a new language from the world around you. Point your camera at an object and ask about it by image, voice, or text. Your AI teacher answers in the language you're learning, reads the answer aloud, and turns key words into vocabulary cards you can save and study later. Use it on your phone, or hands-free with supported Android XR glasses.
 
 * **Instant Media Search**: Explore your photo library (or built-in sample media) with fast, search-as-you-type natural language queries and image-to-image similarity matching—with zero cloud roundtrips.
 
@@ -103,6 +106,7 @@ This is an **experimental Beta release**, and your input is crucial!
 
 *   🐞 **Found a bug?** [Report it here!](https://github.com/google-ai-edge/gallery/issues/new?assignees=&labels=bug&template=bug_report.md&title=%5BBUG%5D)
 *   💡 **Have an idea?** [Suggest a feature!](https://github.com/google-ai-edge/gallery/issues/new?assignees=&labels=enhancement&template=feature_request.md&title=%5BFEATURE%5D)
+*   📣 **Have more feedback?** Join [User Research!](https://userresearch.google.com/?ref=UXRUGWM2226423)
 
 ## 📄 License
 

@@ -34,11 +34,15 @@ import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.DefaultChatSessionRepository
 import com.google.ai.edge.gallery.data.DefaultDataStoreRepository
 import com.google.ai.edge.gallery.data.DefaultDownloadRepository
+import com.google.ai.edge.gallery.data.DefaultNetworkStateProvider
 import com.google.ai.edge.gallery.data.DownloadRepository
 import com.google.ai.edge.gallery.data.LiteRtLmModelDownloader
 import com.google.ai.edge.gallery.data.ModelDownloader
+import com.google.ai.edge.gallery.data.NetworkStateProvider
 import com.google.ai.edge.gallery.data.RuntimeType
 import com.google.ai.edge.gallery.data.RuntimeTypeKey
+import com.google.ai.edge.gallery.phoneagent.storage.StorageNotice
+import com.google.ai.edge.gallery.phoneagent.storage.safeUserDataStore
 import com.google.ai.edge.gallery.proto.BenchmarkResults
 import com.google.ai.edge.gallery.proto.CutoutCollection
 import com.google.ai.edge.gallery.proto.Settings
@@ -125,9 +129,10 @@ internal object AppModule {
     @ApplicationContext context: Context,
     userDataSerializer: Serializer<UserData>,
   ): DataStore<UserData> {
-    return DataStoreFactory.create(
-      serializer = userDataSerializer,
-      produceFile = { context.dataStoreFile("user_data.pb") },
+    // PhoneAgent fork: same file and format, but a keystore error never empties it.
+    return safeUserDataStore(
+      file = context.dataStoreFile("user_data.pb"),
+      onTrouble = StorageNotice(context)::show,
     )
   }
 
@@ -198,6 +203,12 @@ internal object AppModule {
     lifecycleProvider: AppLifecycleProvider,
   ): DownloadRepository {
     return DefaultDownloadRepository(context, lifecycleProvider)
+  }
+
+  @Provides
+  @Singleton
+  fun provideNetworkStateProvider(@ApplicationContext context: Context): NetworkStateProvider {
+    return DefaultNetworkStateProvider(context)
   }
 
   @Provides

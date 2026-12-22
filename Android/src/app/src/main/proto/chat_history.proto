@@ -17,6 +17,8 @@ syntax = "proto3";
 
 package com.google.ai.edge.gallery.proto;
 
+import "ar_translator.proto";
+
 option java_package = "com.google.ai.edge.gallery.proto";
 option java_outer_classname = "ChatHistory";
 option java_multiple_files = true;
@@ -55,6 +57,15 @@ message ChatMessageProto {
   // Optional persona identifier (e.g., "buddy", "professor") for persona-based
   // tasks.
   string persona_id = 11;
+  // Optional full vocabulary card for "AR_VOCAB" messages in XR Language
+  // Teacher sessions. `content` still holds "word\nmeaning" for older readers.
+  VocabCardProto vocab_card = 12;
+  // Name of the attached file if this is a file message.
+  string file_name = 13;
+  // Human-readable size string of the attached file.
+  string file_size_string = 14;
+  // Path to the local copy of the attached file if this is a file message.
+  string file_path = 15;
 }
 
 // Represents an audio recording associated with a chat session message.
@@ -63,6 +74,14 @@ message AudioMessageProto {
   string file_path = 1;
   // The sample rate of the audio data (e.g., 16000).
   int32 sample_rate = 2;
+}
+
+// Snapshot of skill names enabled for an Agent Skills chat session.
+// Wrapped in a message so proto3 presence distinguishes legacy/non-skill
+// sessions (unset) from sessions where all skills were explicitly disabled
+// (present with an empty list).
+message EnabledSkillsProto {
+  repeated string skill_names = 1;
 }
 
 // Represents a saved chat session containing a history of messages.
@@ -79,4 +98,7 @@ message ChatSessionProto {
   string task_id = 5;
   // The list of messages in the session history.
   repeated ChatMessageProto messages = 6;
+  // Optional snapshot of skill names enabled during this session (used by Agent
+  // Skills; unset for tasks without per-session skills or legacy sessions).
+  EnabledSkillsProto enabled_skills = 7;
 }

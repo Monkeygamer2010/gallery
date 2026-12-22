@@ -16,17 +16,14 @@
 
 package com.google.ai.edge.gallery.phoneagent.skills
 
-import android.content.Context
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.webkit.ServiceWorkerControllerCompat
-import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -49,30 +46,19 @@ private const val REMOVE_WEBRTC_SCRIPT =
 
 /**
  * Sandbox for the WebViews that run skills (docs/NETWORK.md, "Skills").
- * - Serves only the built-in skills (APK assets/skills) and imported skills (files/skills), never
- *   the rest of the app's private folder. Anything else on the local host is a 404.
+ * - Local pages: the web view client serves them (upstream 1.0.25: built-in skills from the APK's
+ *   assets on [SkillPaths.LOCAL_HOST], each imported skill from its own folder on its own subdomain,
+ *   so skills can't read each other's storage). The sandbox narrows built-in files to assets/skills
+ *   and adds [OFFLINE_SKILL_CSP]. Anything else on the local hosts is a 404.
  * - Without [allowNetwork], every other request is refused and counted, top-level navigation away
  *   is cancelled, and local pages carry [OFFLINE_SKILL_CSP].
  * - Always: no file:// or content:// access, no WebRTC, no service-worker network loads.
  */
-class SkillWebViewSandbox(context: Context) {
+class SkillWebViewSandbox {
   /** The per-skill "Allow network" switch for the page currently loaded. */
   @Volatile var allowNetwork: Boolean = false
 
   private val blockedCount = AtomicInteger(0)
-
-  private val assets = WebViewAssetLoader.AssetsPathHandler(context)
-  private val loader =
-    WebViewAssetLoader.Builder()
-      .setDomain(SkillPaths.LOCAL_HOST)
-      .addPathHandler("/assets/skills/") { path ->
-        if (path.split('/').any { it == ".." || it == "." }) null else assets.handle("skills/$path")
-      }
-      .addPathHandler(
-        "/skills/",
-        WebViewAssetLoader.InternalStoragePathHandler(context, File(context.filesDir, "skills")),
-      )
-      .build()
 
   /** Number of requests refused since the last [resetBlockedCount]. */
   val blockedRequests: Int
@@ -82,27 +68,36 @@ class SkillWebViewSandbox(context: Context) {
     blockedCount.set(0)
   }
 
-  /** For [android.webkit.WebViewClient.shouldInterceptRequest]. */
-  fun intercept(request: WebResourceRequest?): WebResourceResponse? {
-    val url = request?.url ?: return refused()
-    if (isLocal(url)) {
-      val response = loader.shouldInterceptRequest(url) ?: return emptyResponse(404, "Not Found")
-      if (!allowNetwork) {
-        response.responseHeaders =
-          HashMap(response.responseHeaders ?: emptyMap()).apply {
-            put("Content-Security-Policy", OFFLINE_SKILL_CSP)
-          }
+  /**
+   * For [android.webkit.WebViewClient.shouldInterceptRequest]. [serveLocal] is asked only for the
+   * local hosts and returns the skill file, or null (or its own 404) when there is none.
+   */
+  fun intercept(
+    request: WebResourceRequest?,
+    serveLocal: () -> WebResourceResponse?,
+  ): WebResourceResponse? {
+    val url = request?.url?.toString() ?: return refused()
+    return when (SkillPaths.requestKind(url, allowNetwork)) {
+      SkillPaths.RequestKind.LOCAL -> {
+        val response = serveLocal() ?: return emptyResponse(404, "Not Found")
+        if (!allowNetwork) {
+          response.responseHeaders =
+            HashMap(response.responseHeaders ?: emptyMap()).apply {
+              put("Content-Security-Policy", OFFLINE_SKILL_CSP)
+            }
+        }
+        response
       }
-      return response
+      SkillPaths.RequestKind.LOCAL_NOT_SERVED -> emptyResponse(404, "Not Found")
+      SkillPaths.RequestKind.NETWORK -> null
+      SkillPaths.RequestKind.REFUSED -> refused()
     }
-    if (allowNetwork && url.scheme == "https") return null
-    return refused()
   }
 
   /** For [android.webkit.WebViewClient.shouldOverrideUrlLoading]: true cancels the navigation. */
-  fun shouldCancelNavigation(request: WebResourceRequest?): Boolean {
-    val url = request?.url ?: return true
-    if (isLocal(url) || (allowNetwork && url.scheme == "https")) return false
+  fun shouldCancelNavigation(url: Uri?): Boolean {
+    val kind = url?.let { SkillPaths.requestKind(it.toString(), allowNetwork) } ?: return true
+    if (kind == SkillPaths.RequestKind.LOCAL || kind == SkillPaths.RequestKind.NETWORK) return false
     blockedCount.incrementAndGet()
     return true
   }
@@ -124,8 +119,6 @@ class SkillWebViewSandbox(context: Context) {
 
   companion object {
     @Volatile private var serviceWorkersLocked = false
-
-    fun isLocal(url: Uri): Boolean = url.scheme == "https" && url.host == SkillPaths.LOCAL_HOST
 
     /**
      * One-time setup for a new skill WebView: removes WebRTC from every frame and stops service

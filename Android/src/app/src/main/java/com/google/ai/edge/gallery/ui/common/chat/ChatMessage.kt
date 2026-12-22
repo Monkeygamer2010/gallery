@@ -17,16 +17,21 @@
 package com.google.ai.edge.gallery.ui.common.chat
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.annotation.StringRes
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
+import com.google.ai.edge.gallery.agent.sessions.ContextCompactionAlgorithm
+import com.google.ai.edge.gallery.agent.sessions.formatAttachedFilePrompt
 import com.google.ai.edge.gallery.common.Classification
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.PromptTemplate
+import com.google.ai.edge.gallery.proto.Skill
+import com.google.ai.edge.gallery.tools.ProgressPanelStatus
+import com.google.ai.edge.gallery.tools.ToolProgressEvent
+import com.google.ai.edge.gallery.tools.ToolProgressStepTitle
+import com.google.ai.edge.gallery.tools.ToolProgressTitle
 import com.google.ai.edge.litertlm.Message
 import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
@@ -41,6 +46,7 @@ enum class ChatMessageType {
   IMAGE,
   IMAGE_WITH_HISTORY,
   AUDIO_CLIP,
+  FILE,
   LOADING,
   CLASSIFICATION,
   CONFIG_VALUES_CHANGE,
@@ -115,10 +121,17 @@ class ChatMessageConfigValuesChange(
 ) : ChatMessage(type = ChatMessageType.CONFIG_VALUES_CHANGE, side = ChatSide.SYSTEM)
 
 /** Chat message for showing a horizontal divider with centered text. */
-class ChatMessageDivider(@StringRes val textResId: Int = 0, val text: String = "") :
-  ChatMessage(type = ChatMessageType.DIVIDER, side = ChatSide.SYSTEM) {
+class ChatMessageDivider(
+  @StringRes val textResId: Int = 0,
+  val text: String = "",
+  val compactionAlgorithm: ContextCompactionAlgorithm? = null,
+) : ChatMessage(type = ChatMessageType.DIVIDER, side = ChatSide.SYSTEM) {
   override fun clone(): ChatMessageDivider {
-    return ChatMessageDivider(textResId = textResId, text = text)
+    return ChatMessageDivider(
+      textResId = textResId,
+      text = text,
+      compactionAlgorithm = compactionAlgorithm,
+    )
   }
 }
 
@@ -292,6 +305,65 @@ class ChatMessageAudioClip(
   }
 }
 
+/**
+ * Whether an attached file with the given display [name] and local copy at [path] is a PDF. The
+ * local copy of a PDF always has a `.pdf` extension, even when its display name does not.
+ */
+internal fun isPdfFile(name: String, path: String?): Boolean =
+  name.endsWith(".pdf", ignoreCase = true) || path?.endsWith(".pdf", ignoreCase = true) == true
+
+/** Chat message for attached text, markdown, or PDF files. */
+class ChatMessageFile(
+  val name: String,
+  val content: String,
+  val sizeString: String = "",
+  val uri: Uri? = null,
+  override val side: ChatSide = ChatSide.USER,
+  override val latencyMs: Float = 0f,
+  override val accelerator: String = "",
+  override val hideSenderLabel: Boolean = false,
+  /** Absolute path to the app-private copy of the file made when it was picked. */
+  val localPath: String? = null,
+  /**
+   * Caches the session-scoped local absolute file path to bypass redundant disk write I/O during
+   * session saves.
+   */
+  var persistedPath: String? = null,
+) :
+  ChatMessage(
+    type = ChatMessageType.FILE,
+    side = side,
+    latencyMs = latencyMs,
+    accelerator = accelerator,
+    hideSenderLabel = hideSenderLabel,
+  ) {
+  /** Mutex guarding [persistedPath] initialization during concurrent serialization. */
+  internal val persistenceMutex = Mutex()
+
+  /** Path to the best available local copy of the file, or null if there is none. */
+  val filePath: String?
+    get() = persistedPath ?: localPath
+
+  /** Whether the attached file is a PDF document. */
+  val isPdf: Boolean
+    get() = isPdfFile(name = name, path = filePath)
+
+  override fun clone(): ChatMessageFile {
+    return ChatMessageFile(
+      name = name,
+      content = content,
+      sizeString = sizeString,
+      uri = uri,
+      side = side,
+      latencyMs = latencyMs,
+      accelerator = accelerator,
+      hideSenderLabel = hideSenderLabel,
+      localPath = localPath,
+      persistedPath = persistedPath,
+    )
+  }
+}
+
 /** Chat message for images with history. */
 class ChatMessageImageWithHistory(
   val bitmaps: List<Bitmap>,
@@ -395,7 +467,11 @@ class ChatMessageWebView(
   }
 }
 
-data class ProgressPanelItem(val title: String, val description: String)
+data class ProgressPanelItem(
+  val title: String,
+  val description: String,
+  val progressStepTitle: ToolProgressStepTitle? = null,
+)
 
 enum class LogMessageLevel {
   Info,
@@ -410,31 +486,159 @@ data class LogMessage(
   val message: String = "",
 )
 
+/** Domain icon identifier shown when a [ChatMessageCollapsableProgressPanel] completes. */
+enum class ProgressPanelIcon {
+  CHECK,
+  SKILL,
+}
+
 /** Chat message for showing a collapsable progress panel. */
 class ChatMessageCollapsableProgressPanel(
   val title: String,
-  val inProgress: Boolean,
+  val status: ProgressPanelStatus,
   override val accelerator: String,
-  val doneIcon: ImageVector = Icons.Rounded.Check,
+  val completedTitle: String = title,
+  val failedTitle: String = title,
+  val cancelledTitle: String = title,
+  val progressTitle: ToolProgressTitle? = null,
+  val completedIcon: ProgressPanelIcon = ProgressPanelIcon.CHECK,
   val items: List<ProgressPanelItem> = listOf(),
   val logMessages: List<LogMessage> = listOf(),
-  val customData: Any? = null,
+  val skill: Skill? = null,
+  override val hideSenderLabel: Boolean = false,
+  override val id: String = UUID.randomUUID().toString(),
 ) :
   ChatMessage(
     type = ChatMessageType.COLLAPSABLE_PROGRESS_PANEL,
     side = ChatSide.AGENT,
     accelerator = accelerator,
+    hideSenderLabel = hideSenderLabel,
+    id = id,
   ) {
-  override fun clone(): ChatMessageCollapsableProgressPanel {
-    return ChatMessageCollapsableProgressPanel(
+  /** Whether this progress panel is actively running. */
+  val inProgress: Boolean
+    get() = status == ProgressPanelStatus.IN_PROGRESS
+
+  private fun copy(
+    title: String = this.title,
+    status: ProgressPanelStatus = this.status,
+    accelerator: String = this.accelerator,
+    completedTitle: String = this.completedTitle,
+    failedTitle: String = this.failedTitle,
+    cancelledTitle: String = this.cancelledTitle,
+    progressTitle: ToolProgressTitle? = this.progressTitle,
+    completedIcon: ProgressPanelIcon = this.completedIcon,
+    items: List<ProgressPanelItem> = this.items,
+    logMessages: List<LogMessage> = this.logMessages,
+    skill: Skill? = this.skill,
+    hideSenderLabel: Boolean = this.hideSenderLabel,
+    id: String = this.id,
+  ): ChatMessageCollapsableProgressPanel =
+    ChatMessageCollapsableProgressPanel(
       title = title,
-      inProgress = inProgress,
+      status = status,
       accelerator = accelerator,
-      doneIcon = doneIcon,
-      items = items.toList(),
-      logMessages = logMessages.toList(),
-      customData = customData,
+      completedTitle = completedTitle,
+      failedTitle = failedTitle,
+      cancelledTitle = cancelledTitle,
+      progressTitle = progressTitle,
+      completedIcon = completedIcon,
+      items = items,
+      logMessages = logMessages,
+      skill = skill,
+      hideSenderLabel = hideSenderLabel,
+      id = id,
     )
+
+  /**
+   * Returns a finalized copy of this panel in [terminalStatus] with its pre-declared terminal
+   * title, or `this` if the panel is already finalized.
+   */
+  fun finalized(terminalStatus: ProgressPanelStatus): ChatMessageCollapsableProgressPanel {
+    require(terminalStatus != ProgressPanelStatus.IN_PROGRESS) {
+      "terminalStatus must be a terminal ProgressPanelStatus"
+    }
+    if (!inProgress) {
+      return this
+    }
+    val terminalTitle =
+      when (terminalStatus) {
+        ProgressPanelStatus.COMPLETED -> completedTitle
+        ProgressPanelStatus.FAILED -> failedTitle
+        ProgressPanelStatus.CANCELLED -> cancelledTitle
+        ProgressPanelStatus.IN_PROGRESS -> error("unreachable")
+      }
+    return copy(title = terminalTitle, status = terminalStatus)
+  }
+
+  /** Returns a copy of this panel updated with [event] and [accelerator]. */
+  fun withProgress(
+    event: ToolProgressEvent,
+    accelerator: String = this.accelerator,
+  ): ChatMessageCollapsableProgressPanel =
+    copy(
+      title = event.titleFor(),
+      status = event.status,
+      accelerator = accelerator,
+      completedTitle = event.completedTitle,
+      failedTitle = event.failedTitle,
+      cancelledTitle = event.cancelledTitle,
+      progressTitle = event.progressTitle,
+      items =
+        items +
+          if (event.addItemTitle.isNotEmpty()) {
+            listOf(
+              ProgressPanelItem(
+                title = event.addItemTitle,
+                description = event.addItemDescription,
+                progressStepTitle = event.progressStepTitle,
+              )
+            )
+          } else {
+            emptyList()
+          },
+      skill = event.skill ?: skill,
+    )
+
+  /** Returns a copy of this panel with [logMessage] appended. */
+  fun withLogMessage(logMessage: LogMessage): ChatMessageCollapsableProgressPanel =
+    copy(logMessages = logMessages + logMessage)
+
+  override fun clone(): ChatMessageCollapsableProgressPanel =
+    copy(items = items.toList(), logMessages = logMessages.toList())
+
+  companion object {
+    /** Creates a new [ChatMessageCollapsableProgressPanel] initialized from [event]. */
+    fun fromToolProgress(
+      event: ToolProgressEvent,
+      accelerator: String,
+      completedIcon: ProgressPanelIcon = ProgressPanelIcon.CHECK,
+      hideSenderLabel: Boolean = false,
+    ): ChatMessageCollapsableProgressPanel =
+      ChatMessageCollapsableProgressPanel(
+        title = event.titleFor(),
+        status = event.status,
+        accelerator = accelerator,
+        completedTitle = event.completedTitle,
+        failedTitle = event.failedTitle,
+        cancelledTitle = event.cancelledTitle,
+        progressTitle = event.progressTitle,
+        completedIcon = completedIcon,
+        items =
+          if (event.addItemTitle.isNotEmpty()) {
+            listOf(
+              ProgressPanelItem(
+                title = event.addItemTitle,
+                description = event.addItemDescription,
+                progressStepTitle = event.progressStepTitle,
+              )
+            )
+          } else {
+            emptyList()
+          },
+        skill = event.skill,
+        hideSenderLabel = hideSenderLabel,
+      )
   }
 }
 
@@ -468,6 +672,12 @@ fun convertToLitertMessage(chatMessage: ChatMessage): Message? {
   if (chatMessage is ChatMessageText) {
     return when (chatMessage.side) {
       ChatSide.USER -> Message.user(chatMessage.content)
+      ChatSide.AGENT -> Message.model(chatMessage.content)
+      ChatSide.SYSTEM -> null
+    }
+  } else if (chatMessage is ChatMessageFile) {
+    return when (chatMessage.side) {
+      ChatSide.USER -> Message.user(formatAttachedFilePrompt(chatMessage.name, chatMessage.content))
       ChatSide.AGENT -> Message.model(chatMessage.content)
       ChatSide.SYSTEM -> null
     }

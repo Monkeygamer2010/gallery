@@ -27,6 +27,7 @@ import com.google.ai.edge.gallery.GalleryEvent
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.mcp.McpServerState
 import com.google.ai.edge.gallery.mcp.McpServersProvider
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.McpAuth
 import com.google.ai.edge.gallery.proto.McpServer
 import com.google.ai.edge.gallery.proto.McpServers
@@ -282,9 +283,10 @@ constructor(
   /** Removes an MCP server by its URL from both the current UI state and persistent DataStore. */
   fun removeMcpServer(url: String) {
     viewModelScope.launch(Dispatchers.IO) {
-      // PhoneAgent fork: close its connection and forget its stored auth header.
+      // PhoneAgent fork: forget its stored auth header and close its connection.
+      unlessStorageFails { userDataDataStore.updateData { it.toBuilder().removeMcpAuths(url).build() } }
+        ?: return@launch // the server stays listed with its login
       closeClients(_uiState.value.mcpServers.filter { it.mcpServer.url == url }.mapNotNull { it.client })
-      userDataDataStore.updateData { it.toBuilder().removeMcpAuths(url).build() }
       mcpServersDataStore.updateData { currentServers ->
         val filtered = currentServers.mcpServerList.filter { it.url != url }
         McpServers.newBuilder().addAllMcpServer(filtered).build()
@@ -304,11 +306,18 @@ constructor(
   fun getToolsPrompt(): String {
     return _uiState.value.mcpServers
       .filter { it.mcpServer.enabled }
-      .flatMap { it.mcpServer.toolsList }
-      .filter { it.enabled }
-      .joinToString("\n\n") { tool ->
-        "MCP tool name: \"${tool.name}\"\n- Description: ${tool.description}\n- Input schema: ${tool.inputSchema}"
+      .flatMap { serverState ->
+        val serverUrl = serverState.mcpServer.url
+        serverState.mcpServer.toolsList
+          .filter { it.enabled }
+          .map { tool ->
+            "MCP tool name: \"${tool.name}\"\n" +
+              "- Server URL: \"$serverUrl\"\n" +
+              "- Description: ${tool.description}\n" +
+              "- Input schema: ${tool.inputSchema}"
+          }
       }
+      .joinToString("\n\n")
   }
 
   /** Generates a summary of enablement state for all servers and tools. */

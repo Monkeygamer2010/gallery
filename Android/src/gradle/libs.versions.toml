@@ -1,5 +1,5 @@
 [versions]
-agp = "9.0.1"
+agp = "9.1.1"
 kotlin = "2.2.21"
 coreKtx = "1.15.0"
 junit = "4.13.2"
@@ -7,7 +7,7 @@ junitVersion = "1.2.1"
 espressoCore = "3.6.1"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.10.1"
-composeBom = "2026.02.00"
+composeBom = "2026.12.00"
 navigation = "2.8.9"
 serializationPlugin = "2.0.21"
 serializationJson = "1.7.3"
@@ -20,7 +20,7 @@ webkit = "1.14.0"
 protobuf = "0.10.0"
 protobufJavaLite = "4.26.1"
 #noinspection GradleDependency
-litertlm = "0.18.0"
+litertlm = "0.21.0"
 commonmark = "1.0.0-alpha02"
 richtext = "1.0.0-alpha02"
 cameraX = "1.4.2"
@@ -35,14 +35,23 @@ moshi = "1.15.2"
 ksp = "2.3.6"
 mcp = "0.8.0"
 ktor = "3.4.3"
+# PhoneAgent fork: MediaPipe stays pinned to the versions the main build shipped before the 1.0.23
+# sync (upstream: 1.2.0 for both). MediaPipe 1.2.0's native library carries a Clearcut usage-stats
+# uploader to play.googleapis.com that the Java telemetry stub cannot reach. Raise these only after
+# the newer version's native libraries pass checkApk's native rules (docs/UPSTREAM_SYNC.md).
 tasksVision = "1.0.0"
 tasksRetrieval = "1.1.0"
 media3 = "1.11.1"
 coil = "2.7.0"
+androidxPdf = "1.0.0-beta01"
 # PhoneAgent: open-source interfaces used by MediaPipe; the uploader is stubbed (docs/NETWORK.md).
 transportApi = "3.1.0"
 # PhoneAgent: used by SkillManager; previously arrived transitively through Firebase.
 documentfile = "1.1.0"
+# PhoneAgent, upstream syncs 1.0.23 and 1.0.25: upstream's ML Kit GenAI libraries (common, speech
+# recognition, text-to-speech, schema and its compiler, decision), XR "projected" and MediaPipe
+# tasks-audio and tasks-decision are not declared here: the features that use them are out of the
+# build (app/phoneagent-excluded-sources.txt).
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -96,6 +105,8 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+androidx-pdf-core = { group = "androidx.pdf", name = "pdf-core", version.ref = "androidxPdf" }
+androidx-pdf-document-service = { group = "androidx.pdf", name = "pdf-document-service", version.ref = "androidxPdf" }
 transport-api = { group = "com.google.android.datatransport", name = "transport-api", version.ref = "transportApi" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 

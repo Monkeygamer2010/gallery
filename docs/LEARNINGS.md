@@ -1107,3 +1107,531 @@ name it, and searches now go through the address bar), and close old private tab
 
 Wait for your retest. If it passes: the upstream merge as its own phase, then Phase 3.
 
+
+## Upstream sync 1.0.23 (2026-11-17)
+
+The merge of google-ai-edge/gallery as its own pass: no Phase 3, no agent changes, no new
+features. Decisions and the hard conflicts in full: `docs/DECISIONS.md`, "Upstream sync 1.0.23".
+Recipe for the next sync: `docs/UPSTREAM_SYNC.md`.
+
+### What was merged
+
+- Tag `1.0.23` (`9cb31cf`, 2026-11-04), the newest tag. Old upstream base `8f5f2a0` (2026-10-13),
+  new base `9cb31cf`: **104 upstream commits**, 15 textual conflicts.
+- Branch `upstream-sync-1.0.23` from `claude/phone-agent-ik31nz` at `87e2f2e` (no commits on it
+  since). Commits: `76aea47` the merge (a real merge commit), `8b6520b` excluded features and
+  stand-ins, `5f181d0` download and archive rules, `e49565e` privacy checks and tests, `e6a417d`
+  and `9924ba7` CI, then these docs. Neither `claude/phone-agent-ik31nz` nor `main` changed.
+- Upstream `main` is 31 untagged commits past the tag (to 2026-11-15, heading to 1.0.24). They add
+  no library, permission, host or analytics event; not taken, because they are not a tag.
+
+### Hard conflicts (details in DECISIONS.md)
+
+- Model manager: upstream's file; our blocks kept (lazy login service, one engine at a time,
+  offline model list, AICore, ML Kit speech and speech models skipped); upstream's startup resume of
+  partial downloads removed; upstream's Resume button replaces ours.
+- `DownloadRepository.kt`, `DownloadWorker.kt`: upstream's rework with the Phase 0.1 rules on top
+  (token rule, session id and tag, no rerun by the scheduler, files only inside the models folder);
+  the "wait for a network" constraint dropped because WorkManager would restart downloads by itself.
+- `HoldToDictateViewModel.kt` (moved upstream): upstream's file, out of the build with the voice
+  features; our on-device-only edit is dropped.
+- `AICoreModelHelper.kt` (we had deleted it): back as upstream's file, out of the build.
+- `Analytics.kt`: upstream's wrapper, its delegate the no-op type from `:telemetry-stub`, always null.
+
+### Left out of the build
+
+Text-to-speech, speech recognition and dictation, the XR language teacher and AICore: 180 source
+files and 8 assets on one list (`app/phoneagent-excluded-sources.txt`), plus inert stand-ins with the
+names upstream's other code uses. Removed from the app: read aloud in chats, the chat dictation
+button, hold-to-dictate in Tiny Garden and Mobile Actions, the config sheet's Audio tab and its
+promo, the model manager's speech models tab (and the 7 speech models of the 1.0.23 list), the
+speech engine setting, the XR task and its assets. The APK check finds their classes (by package
+and source-file name) and assets if they ship. *(Corrected by the 2026-11-18 audit: this said
+"the chat microphone" and "proves"; Record audio clip and Audio Scribe stay, and the check
+recognizes files by name, not content.)*
+
+### Privacy diff against the main build (APK of `19f7954` against this branch's APK)
+
+- **Dependencies** (all Apache-2.0, release classpath with transitives): new `androidx.pdf`
+  pdf-core, pdf-document-service and pdf-viewer 1.0.0-beta01; transitive Material 1.13.0,
+  constraintlayout 2.1.0 (+ core 1.0.0), coordinatorlayout 1.1.0, cardview 1.0.0, viewpager2
+  1.1.0-beta02, graphics-shapes 1.0.1, kotlin-bom 1.8.22. Changed: MediaPipe tasks-core and
+  tasks-retrieval 1.1.0 → 1.2.0, tasks-vision 1.0.0 → 1.2.0, autofill 1.0.0 → 1.3.0, customview
+  1.0.0 → 1.2.0, drawerlayout 1.0.0 → 1.1.1, dynamicanimation 1.0.0 → 1.1.0, recyclerview 1.3.0 →
+  1.4.0. Gone: legacy-support-core-utils, localbroadcastmanager, print. Not taken: the five ML Kit
+  GenAI libraries, `androidx.xr.projected`, MediaPipe tasks-audio, Firebase, Play services. LiteRT-LM
+  stays 0.18.0. LICENSE, NOTICE and upstream's headers unchanged.
+- **Permissions:** identical (15). **Manifest:** one new component, androidx.pdf's
+  `PdfDocumentServiceImpl` (not exported, isolated process, no intent filter); exported
+  components, intent filters and `<queries>` identical. Upstream's `GlassesTapActivity` and its
+  text-to-speech and glasses `<queries>` are not declared.
+- **Hosts:** none new in Kotlin, dex and assets. Every network, link and browser call site there
+  was compared with the previous build. New URL strings only in the bundled model list (the
+  skipped speech models' "learn more" pages on `developers.google.com`), never shown. *(Corrected
+  by the 2026-11-18 audit: native code wasn't compared. MediaPipe 1.2.0's native library added
+  `https://play.googleapis.com/log`; MediaPipe is now pinned back.)*
+- **Telemetry:** upstream's new events go to the no-op wrapper; Firebase isn't on the classpath.
+  *(Corrected: MediaPipe 1.2.0's native Clearcut uploader was not covered; see the audit entry.)*
+- **Downloads:** only from a tap; never resumed at startup, by the scheduler or when the network
+  returns; the token only to Hugging Face over https; files only inside the models folder.
+- **Zip extraction:** entries only inside the unzip folder (upstream's check), the unzip folder only
+  inside the model's folder, at most 20,000 entries and 16 GiB, never more than declared; a refused
+  archive is deleted with what was unpacked.
+
+### Measurements (cloud VM)
+
+- Tests: 147 before (144 app, 3 telemetry-stub), **172 after** (159 app, 4 telemetry-stub, 9
+  build-logic). New: hostile archives through upstream's extractor (8), download rules (3), no
+  telemetry (4), the stub's bytecode (1), the guard per forbidden artifact (4), the APK rules (5).
+- APK (ci build): 227,026,017 bytes → 225,227,335 bytes (−1.8 MB). Dex +4.5 MB (54,938 → 58,295
+  classes: upstream's code, androidx.pdf, Material), resources +1.8 MB, native libraries −8.1 MB
+  (MediaPipe 1.2.0's vector store library is 3.7 MB smaller per ABI), XR assets (1.8 MB) not packaged.
+- Privacy guard and APK check pass (local `assembleCi`, debug key).
+
+### Untestable without a phone
+
+Installing over another build, downloads (pause, Resume, Discard, no restart by the system, the
+mobile-data dialog), the PDF viewer, that the hidden voice controls and tabs really are gone, the
+idle network check, and everything Phone Agent does.
+
+### Code the Phase 2.2 retest covers, touched by the merge
+
+- None of `phoneagent/` changed except the download policy (new rules) and two new files.
+- `ModelManagerViewModel.kt` is upstream's new file; the one-engine hook at the start of
+  `initializeModel` is unchanged.
+- `GalleryNavGraph.kt` gained upstream's model-selection route and redirect; no task has a
+  selection config in this build, so neither is reached. The tile hook is unchanged.
+- `LlmChatModelHelper.kt` passes upstream's new optional output-token cap; Phone Agent doesn't set
+  it, so calls are as before.
+- The bundled model list is upstream's 1_0_23 list; the Gemma 4 entries are unchanged.
+
+### Signing (limitation)
+
+Until the signing secrets exist, CI signs with a debug key cached per branch. This branch's APK is
+signed with a different key from the main APK, so it does not install over the main build (or the
+other way round) without uninstalling, which deletes downloaded models. The main branch's cached
+key was last used on 2026-11-07, and GitHub deletes caches unused for 7 days, so the next main
+build most likely gets a new key too. Adding the four secrets gives every branch the same key from
+then on.
+
+### Retest list (Galaxy S25+)
+
+Get the APK from the `phoneagent-ci-sync` pre-release. Because of the signing limitation, step 1
+will most likely fail with "App not installed" (conflicting package).
+
+1. **Install over the main build.** If Android refuses, uninstall the main build (models and
+   settings go with it) and install the sync build.
+2. **Model download by tap:** download Gemma-4-E2B (or E4B). Turn on flight mode mid-download: it
+   shows paused and stays paused when the network is back, until you tap Resume. Force-stop the app
+   mid-download and reopen: no resume by itself.
+3. **AI Chat** on the downloaded model: a short exchange; there's no dictation or read-aloud
+   button, and the config sheet has no Audio tab. *(Corrected: the + menu's Record audio clip
+   stays.)*
+4. **Phone Agent:** the Bologna task (University of Bologna founded, Wikipedia): 1088, evidence
+   verified.
+5. **Quick Settings tile:** a task from the tile on the tile model.
+6. **One model loaded:** open AI Chat on a model, then Phone Agent: the chat's model is closed first
+   (memory as in Phase 2.2).
+7. **Idle network:** 15 minutes idle with PCAPdroid: no connection from PhoneAgent.
+
+### Open questions
+
+1. Signing: add the four secrets before the retest, or retest with an uninstall?
+2. versionCode stays 46 so builds of both branches install over each other. Should CI number the
+   builds from the run number once the sync is on the main branch?
+
+### Next step
+
+Wait for your retest. If it passes: merge into `claude/phone-agent-ik31nz` (steps in the status),
+then Phase 3.
+
+## Signing with the owner's key (2026-11-17)
+
+A CI-and-docs pass on the upstream sync: no app code, no agent changes, nothing merged.
+
+### What changed
+
+- The owner set the four signing secrets. Both branches were rebuilt with them: the sync branch
+  by pushes of its new workflow (run 30 for `a202ac0`, run 31 for `46218a8`), the main build branch
+  by a re-run of its last run (run 27 attempt 2, `19f7954`), with no commit on it. Each published to
+  its own pre-release as before.
+- Run 30 signed with the owner's key (its certificate matched the pin) but did not publish: GitHub
+  drops a job output that contains a secret's value, and the key alias is a word in the tag names,
+  so the publish step got an empty tag and its guard stopped it before touching any release.
+  `46218a8` passes "main" or "sync" between the jobs instead; run 31 published. The same masking
+  shows the alias as `***` in log lines; keeping `KEY_ALIAS` as a repository variable instead of a
+  secret would avoid that (the owner's choice).
+- Sync branch workflow (`a202ac0`; the main branch gets it with the merge): one step alone sees
+  the secrets. It decodes the keystore into a private temp folder, re-signs Gradle's APK with
+  `apksigner` (scheme v2, as Gradle signs) and deletes the keystore on every exit; a cleanup step
+  at the end of the job deletes it again, even when the job failed or the checkout never ran.
+  Gradle gets no secret. The certificate's SHA-256 is printed in the log and in the release notes
+  and must equal the pinned `RELEASE_CERT_SHA256`, or the build fails and nothing is published.
+  Without the secrets a run compiles, tests and checks, but uploads and publishes nothing (the
+  publish job fails with a message). A wrong secret is named in plain words, never printed. The
+  cached debug key is gone.
+- Tested here before pushing, with a throwaway test keystore: missing secrets, a key other than
+  the pinned one, the pinned key, text that isn't base64, base64 of a non-keystore, a wrong
+  keystore password, a wrong alias, a wrong key password, and a JKS keystore. Every case gave the
+  intended result and message; no test password was printed and no keystore was left behind.
+  Re-signing keeps every entry of the APK and its 16 KB page alignment.
+- Docs: DECISIONS.md "Signing", UPSTREAM_SYNC.md "Signing" and a new pitfall, SECURITY.md,
+  CLAUDE.md.
+
+### Signing certificates read from the published APKs
+
+Read with `apksigner verify --print-certs` and `aapt2 dump badging` from the APKs downloaded from
+the pre-releases:
+
+| Pre-release | Built from | Certificate SHA-256 | applicationId | versionCode | versionName |
+|---|---|---|---|---|---|
+| `phoneagent-ci` | `19f7954` (run 27, attempt 2) | `9A:A9:A0:CF:36:8E:49:CA:81:24:10:DE:5C:EC:F1:31:2D:9E:78:C2:12:E8:45:DE:D9:4C:7D:EB:5A:5E:D5:57` | `io.github.monkeygamer2010.phoneagent.dev` | 46 | `1.0.20-ci` |
+| `phoneagent-ci-sync` | `46218a8` (run 31) | `9A:A9:A0:CF:36:8E:49:CA:81:24:10:DE:5C:EC:F1:31:2D:9E:78:C2:12:E8:45:DE:D9:4C:7D:EB:5A:5E:D5:57` | `io.github.monkeygamer2010.phoneagent.dev` | 46 | `1.0.23-phoneagent.1-ci` |
+
+Both match the expected fingerprint, have one signer and use signature scheme v2. APK SHA-256:
+main `42ea6dab…d2d363f2` (227,030,113 bytes), sync `e7b55348…4b7bc157` (225,216,907 bytes).
+
+### Package name
+
+The package name appears in tracked files only as `io.github.monkeygamer2010.phoneagent` (the
+applicationId in `app/build.gradle.kts`, plus `.dev` for the ci build type) and in ids built on
+it, on both branches. No other spelling exists, and no package name, import, application id or
+manifest name in the Gradle, Kotlin, Java, XML, TOML or workflow files contains a non-ASCII
+character (the 14 lines with non-ASCII text are natural-language strings). The garbled name was in
+a chat message only. Nothing to fix on either branch.
+
+### Does Resume continue a download?
+
+Yes. When a download stops on a network error, the worker keeps the partial file. Tapping Resume
+starts a download that keeps the files (the planner sees the partial file), and the worker asks
+for the rest (`Range: bytes=<size of the partial file>-`, uncompressed) and appends it when the
+server answers with exactly that range, which Hugging Face does. It starts a file over from zero
+only if the server ignores the range or answers another one, or the partial file is gone
+(Discard, or the phone ran out of storage).
+
+### Retest list (Galaxy S25+)
+
+1. **Start over with the main build.**
+   Do: uninstall PhoneAgent (Settings > Apps > PhoneAgent > Uninstall). The installed copy is
+   signed with the old throwaway key and no new build can update it; uninstalling deletes its
+   downloaded models, settings, the accessibility enablement and the Quick Settings tile. Install
+   `PhoneAgent-ci.apk` from the `phoneagent-ci` pre-release (the main build), then set it up again:
+   turn on the PhoneAgent accessibility service, add the Quick Settings tile, set the tile model in
+   Model memory as before, and download Gemma-4-E4B and Gemma-4-E2B by tapping Download (on Wi-Fi).
+   Expect: it installs, the app shows 1.0.20-ci, both models download.
+   Send: "done", or what failed.
+2. **Update to the sync build.**
+   Do: download `PhoneAgent-ci.apk` from the `phoneagent-ci-sync` pre-release and open it.
+   Expect: Android offers to update the installed app (no "App not installed"). Afterwards the app
+   shows 1.0.23-phoneagent.1-ci, both models still show as downloaded, and the accessibility service
+   and the tile are still set up.
+   Send: whether it updated in place and whether the models are still there.
+3. **AI Chat on a downloaded model.**
+   Do: AI Chat > Gemma-4-E4B, ask a short question.
+   Expect: an answer; no dictation or read-aloud button; the config sheet has no Audio tab.
+   *(Corrected: the + menu's Record audio clip stays.)*
+   Send: anything that differs.
+4. **A download started by tap.**
+   Do: tap Download on a model you don't have yet, preferably a large one (step 5 can use it).
+   Expect: nothing downloads until you tap; after the tap it shows progress.
+   Send: nothing unless it misbehaves.
+5. **Download interruption.**
+   Do: start a download (the one from step 4 if it is still running). About halfway, note the size
+   shown and turn on airplane mode. When it has stopped, turn airplane mode off and wait two
+   minutes without touching the app. Then tap Resume.
+   Expect: it stops within about a minute and shows as paused with Resume and Discard; it stays
+   stopped after the network returns; after Resume it continues from about the size you noted, not
+   from zero, and finishes.
+   Send: the size you noted, the size shown while paused, and the size a few seconds after Resume.
+6. **Phone Agent, the Bologna task.**
+   Do: Phone Agent on Gemma-4-E4B, task "When was the University of Bologna founded?".
+   Expect: the answer 1088 with "Evidence: verified".
+   Send: Copy measurements, and Copy run log if it fails.
+7. **Quick Settings tile.**
+   Do: start a task from the tile, for example "Who wrote The Name of the Rose?".
+   Expect: it runs on the tile model; the run log's first line names the model the tile asked for
+   and the one that runs.
+   Send: the run log's first line.
+8. **Only one model loaded.**
+   Do: open AI Chat on a model and send a message; then open Phone Agent and start a task.
+   Expect: AI Chat's model is closed before Phone Agent loads its own; the measurements show one
+   engine's memory, as in Phase 2.2.
+   Send: Copy measurements.
+9. **Idle network.**
+   Do: with PCAPdroid capturing PhoneAgent only, leave PhoneAgent idle for 15 minutes (open, then in
+   the background).
+   Expect: no connection from PhoneAgent.
+   Send: PCAPdroid's connection list for PhoneAgent, or "none".
+
+### Next step
+
+Wait for the retest. If it passes: the merge into `claude/phone-agent-ik31nz`, then Phase 3.
+
+## Audit of the 1.0.23 sync and fix pass (2026-11-18)
+
+A read-only security and privacy audit of `upstream-sync-1.0.23` at `4c38e44`, then a fix pass on
+the same branch. Verdict of the audit: not yet mergeable (native telemetry in MediaPipe 1.2.0,
+privacy docs that said the opposite). Nothing was pushed to `claude/phone-agent-ik31nz` or `main`,
+no workflow file changed, and no run of the main branch was re-run.
+
+### Seven earlier conclusions that were wrong
+
+1. "No new host, nothing new connects by itself" and "MediaPipe's usage stats are replaced by a
+   stub": wrong for MediaPipe 1.2.0, whose native library has its own Clearcut uploader. The sync
+   review compared Kotlin and dex only.
+2. "The chat microphone is removed" / "no microphone button": wrong. Only dictation is gone; Record
+   audio clip, Audio Scribe and `RECORD_AUDIO` stay.
+3. "The APK check proves none of the excluded code ships" and "exactly the approved permissions and
+   intent filters": overstated; three changes got past it in real builds (below).
+4. During the sync, a progress message said there would be seven stand-in files. There are six.
+5. The audit's own first pass called the startup cancelling of non-download work (leftover Smart
+   Album indexing) new in the sync. The main build does it too (`cancelAllWork()` at every start).
+6. "A refused archive is deleted with what was unpacked": the files were, the folders stayed.
+7. "Gradle and its plugins never see a secret": true for the environment of the Gradle steps only;
+   the signing step shares the runner with the build.
+
+### Findings and what was done
+
+| # | Finding | Resolution | Commit |
+|---|---|---|---|
+| B1 | MediaPipe 1.2.0's `libmediapipe_tasks_jni.so`: Clearcut uploader to `https://play.googleapis.com/log` through `java.net`/`javax.net.ssl` over JNI; past the stub, the guard and the APK check | MediaPipe pinned to `tasks-vision` 1.0.0 / `tasks-retrieval` 1.1.0 (merged code builds, tests pass); the APK check scans every native library's strings against an allowlist | `b4c269c` |
+| N3 | APK check passed a `<uses-permission-sdk-23>` permission, an extra https deep link on an approved filter, and a renamed copy of excluded code | Every permission element counts; filters compared whole and exactly; only allowed source sets; stand-in packages hold only stand-ins; no `android.speech` references; packaged manifest checked too; install and bundle run the check | `d4985df` |
+| N5 | An extra-data archive in prefix mode replaced the model file (case 11); a 1000:1 entry was unpacked (17); a refusal left folders (21) | No entry may replace a file of the model or duplicate another (ignoring case); 100:1 cap above 1 MiB; per-entry declared sizes enforced; created folders removed; 21 hostile archives as regression tests | `c3cba18` |
+| N6 | Closing a licence page restarted the download | It ends the pending download, drops the licence refusal, shows "Tap Download"; the next tap downloads | `d335de9` |
+| N7 | AppAuth's redirect activity exported with a placeholder scheme | Removed from the manifest; login still refuses with the token message | `abc9521` |
+| N9 | No final size check before rename | Known gap, recorded (per-file sizes aren't passed to the worker; list sizes not confirmed exact) | docs |
+| B2 | Privacy docs contradicted the build | NETWORK, SECURITY, DECISIONS, UPSTREAM_SYNC, CLAUDE and this file corrected | docs |
+| N1/N2 | Main branch's old workflow gives the signing passwords to the whole Gradle step (it ran once with them: run 27 attempt 2); the new one signs on the same runner as the build | Open, owner's decision (no workflow changes in this pass); documented as residual risk | — |
+| N4 | Chat microphone and `RECORD_AUDIO` still in the build; Mobile Actions and Tiny Garden ask for it on open | Open, owner's decision (DECISIONS.md, "Open decisions") | — |
+| N8, N10, N11 | Token kept in WorkManager's input data; leftover Smart Album work cancelled at start; upstream's manual-only workflows unpinned | Unchanged (pre-existing, low) | — |
+
+### Native libraries: main build, sync with MediaPipe 1.2.0, sync with MediaPipe pinned
+
+The rule's own scan of every native library in every ABI (each library is the same in all its
+ABIs; LiteRT-LM ships arm64-v8a and x86_64 only). This shows what the files contain, not what the
+code does at run time.
+
+| Library | Main build | Sync, MediaPipe 1.2.0 | Sync, pinned (this pass) |
+|---|---|---|---|
+| `libmediapipe_tasks_jni.so` | 4 URLs (compiler string, OpenCV issue, 2 TFLite docs); hosts github.com, www.tensorflow.org, type.googleapis.com, google.golang.org; Java: `android/net/Uri` | 5 URLs incl. **`https://play.googleapis.com/log`**; Java: **`java/net/URL`, `URLConnection`, `HttpURLConnection`, `javax/net/ssl/HttpsURLConnection`, `SSLContext`, `SSLSocketFactory`, `KeyManager`, `TrustManager`, `android/net/TrafficStats`**, `android/net/Uri`; **34 Clearcut/playlog strings**; 44 findings fail the rule | same as main |
+| `libsqlite_vector_store_jni.so` | compiler URL; type.googleapis.com, type.googleprod.com; `android/net/Uri`; 12 strings of TFLite's Play-services logger hooks (approved: inert without Play services' TFLite Java classes) | compiler URL; type.googleapis.com | same as main |
+| `liblitertlm_jni.so` | 217 URLs: Dawn/WebGPU/Vulkan spec and Chromium bug links, TFLite docs, JSON Schema ids, compiler string; type.googleapis.com, a build host name | same | same |
+| `libandroidx.graphics.path.so`, `libdatastore_shared_counter.so`, `libicing.so`, `libimage_processing_util_jni.so`, `libsurface_util_jni.so` | compiler URL only | same | same |
+
+The pinned ci build's 30 native libraries are byte-identical to the main build's.
+
+### Measurements
+
+- Tests: 172 before (159 app, 4 telemetry-stub, 9 build-logic), **210 after** (186 app, 4
+  telemetry-stub, 20 build-logic), all passing. New: 21 hostile archives plus 2 (HostileArchives),
+  licence page (1), login guard (3), native strings (5), permission elements, whole filters,
+  speech references, packaged manifest, source sets and the redirect activity (6).
+- Real builds of the three slips (sdk-23 permission, https filter on the approved AppAuth activity,
+  renamed copy via `src/debug` and inside the stand-ins) now fail the APK check.
+- APK (ci build): 225,216,907 bytes (published sync APK with MediaPipe 1.2.0) → 233,386,567 bytes
+  locally with the pin (debug key; MediaPipe 1.1.0's vector store library is larger); the main
+  build's was 227,030,113.
+
+### Untestable without a phone
+
+Whether MediaPipe 1.2.0's uploader ever sent anything (no such build is used any more); that
+Scrapbook, Smart Album and Video Moment Finder work with MediaPipe 1.0.0/1.1.0 under the merged
+1.0.23 code; the licence-page flow; that login refusal shows its message; everything Phone Agent
+does; the idle network check.
+
+### Retest list (Galaxy S25+), sync build from the `phoneagent-ci-sync` pre-release
+
+1. **Update in place.** Do: download `PhoneAgent-ci.apk` from `phoneagent-ci-sync` and open it.
+   Expect: it updates the installed PhoneAgent (no "App not installed"); the app shows
+   1.0.23-phoneagent.1-ci; downloaded models, the accessibility service and the tile stay set up.
+   Send: whether it updated in place and the models are still there.
+2. **MediaPipe tiles.** Do: on Home, find Scrapbook, Smart Album and Video Moment Finder. Use
+   Scrapbook's Magic touch on a photo, let Smart Album index and search for "dog", run one Video
+   Moment Finder search (download their models first if needed). Expect: all three tiles are
+   there (none was removed) and work, now on MediaPipe 1.0/1.1. If Smart Album reports a problem
+   with an index made by an earlier build, clear it and index again. Send: which tiles work, and
+   any error text.
+3. **MediaPipe network check.** Do: with PCAPdroid capturing PhoneAgent only, repeat one action in
+   each of the three tiles (models already downloaded). Expect: no PhoneAgent connection, in
+   particular none to `play.googleapis.com`. Send: PCAPdroid's connection list, or "none".
+4. **Licence-gated download.** Do: paste a Hugging Face read token in Settings if none is set. Tap
+   Download on a gated model whose licence you haven't accepted on huggingface.co (for example
+   Gemma3-1B-IT). On the licence sheet, open the licence page, accept the licence, close the page.
+   Expect: the message "Licence page closed. Tap Download to download the model."; nothing
+   downloads by itself; your next tap on Download downloads it. Send: whether anything started
+   before your tap and whether the tap downloaded (or "no gated model left to try").
+5. **AI Chat.** Do: AI Chat > Gemma-4-E4B, ask a short question. Expect: an answer; no dictation or
+   read-aloud button; the config sheet has no Audio tab; the + menu still has Record audio clip
+   (expected, an open decision). Send: anything that differs.
+6. **A download started by tap.** Do: tap Download on a model you don't have, preferably a large
+   one (step 7 uses it). Expect: nothing downloads until you tap; then it shows progress. Send:
+   nothing unless it misbehaves.
+7. **Airplane mode and Resume.** Do: about halfway, note the size, turn on airplane mode; once it
+   has stopped, turn it off and wait two minutes without touching the app; then tap Resume. Expect:
+   it stops within about a minute and shows as paused with Resume and Discard; it stays stopped
+   when the network returns; after Resume it continues from about the noted size and finishes.
+   Send: the noted size, the size while paused, the size a few seconds after Resume.
+8. **Bologna task.** Do: Phone Agent on Gemma-4-E4B, task "When was the University of Bologna
+   founded?". Expect: 1088 with "Evidence: verified". Send: Copy measurements, and Copy run log if
+   it fails.
+9. **Quick Settings tile.** Do: start "Who wrote The Name of the Rose?" from the tile. Expect: it
+   runs on the tile model; the run log's first line names the model the tile asked for and the
+   one that runs. Send: that first line.
+10. **One engine loaded.** Do: open AI Chat on a model and send a message, then start a Phone Agent
+    task. Expect: AI Chat's model is closed before Phone Agent loads its own; the measurements show
+    one engine's memory. Send: Copy measurements.
+11. **Idle network, 15 minutes.** Do: with PCAPdroid capturing PhoneAgent only, leave PhoneAgent
+    idle for 15 minutes (open, then in the background). Expect: no connection from PhoneAgent.
+    Send: the connection list, or "none".
+
+### Next step
+
+Wait for the owner's retest of the sync build; then the merge into `claude/phone-agent-ik31nz`
+(bringing the new workflow with it) and the open decisions.
+
+## Upstream sync 1.0.25 and LiteRT-LM 0.21.0 (2026-12-22)
+
+Merge only: no Phase 3, no agent changes, no features of our own, the open audit findings not fixed.
+Decisions, conflicts, what is left out, user data: `docs/DECISIONS.md`, "Upstream sync 1.0.25".
+Report: draft pull request #1.
+
+### What was merged
+
+- Branch `upstream-sync-1.0.25` from `upstream-sync-1.0.23` at `65c67f8`. `540d700`: this branch
+  publishes to its own pre-release, `phoneagent-ci-next`.
+- `d7abf1c`: tag `1.0.25` (`f5f3ba33`), 124 upstream commits, 27 conflicts, still on LiteRT-LM 0.18.0.
+- `c28b9cf`: upstream `main` at `8f9a716`, 2 commits, 1 conflict, LiteRT-LM 0.21.0. Nothing newer
+  upstream.
+
+### Privacy diff against the 1.0.23 sync APK
+
+- **Permissions, exported components, intent filters, `<queries>`:** identical. The manifest gained 26
+  optional native library names (`required="false"`): two OpenCL ones, the rest for MediaTek chips.
+- **Dependencies:** LiteRT-LM 0.18.0 → 0.21.0, new `litert-api`, `litert-gpu`, `litert-ynnpack` 2.5.0;
+  guava 33.3.1 → 33.5.0, failureaccess 1.0.2 → 1.0.3, j2objc-annotations 3.0.0 → 3.1, checker-qual
+  gone; Compose BOM 2026.12.00. MediaPipe unchanged. No forbidden dependency.
+- **Hosts:** none new in Kotlin, assets or dex that the app connects to.
+- **Native libraries:** no socket or DNS import. New strings below.
+
+### New native strings (approved by the owner, 2026-12-22)
+
+The APK check stopped on these, so CI was red on the second merge until the owner had seen the list
+and approved it. The allowlist entries match exactly these texts, each for one library; near misses
+and the same text in another library are still refused (tested). None of the four
+libraries can be left out: `liblitertlm_jni.so` doesn't load without `libLiteRt.so`.
+
+| Library (every ABI it ships) | String | What it is and why it looks safe |
+|---|---|---|
+| `libLiteRt.so` | `https://www.tensorflow.org/lite/guide/ops_custom` | Help link inside a TensorFlow Lite error message. The same link is already approved for the old `liblitertlm_jni.so`, where this code used to live |
+| `libLiteRt.so` | `https://www.tensorflow.org/lite/guide/ops_select` | Same |
+| `libLiteRt.so` | `liub24.prod.google.com` | Name of the Google computer that built the file, left in a build path |
+| `liblitert_jni.so` | `liub24.prod.google.com` | Same |
+| `liblitertlm_jni.so` | `livj9.prod.google.com` | Same. The entry approved for 0.18.0 (`ugcvy23.prod.google.com`) is gone from the new file |
+| `libLiteRt.so` | `N6tflite9telemetry17TelemetryProfilerE` | C++ class name of TensorFlow Lite's telemetry hook, an interface the host app may fill in |
+| `libLiteRt.so` | `N6tflite9telemetry23TfLiteTelemetryProfilerE` | Same, its wrapper for C callers |
+| `libLiteRt.so` | `TfLiteInterpreterOptionsSetTelemetryProfiler` | The function that registers such a hook. I decoded it (arm64): two instructions that store a pointer the caller passes in. No other library and no class in the APK names it, so no hook is ever registered |
+
+### Measurements (cloud VM)
+
+- Tests: 210 before (186 app, 4 telemetry-stub, 20 build-logic) → 221 after the first merge → **223**
+  (198 app, 4, 21), none failing. New: the real chat tools with our confirmation in front of
+  upstream's (6), skill hosts (4), the engine's API (2), refused manifest additions of 1.0.25 (1). With the
+  approval: **225** (2 more rule tests: the approved strings, and near misses refused).
+- APK (ci build, local): 233,386,395 bytes → 237,958,111 (first merge) → 251,427,533 (second, +7.7%).
+- APK check on the first merge: passed. On the second: only the 8 strings above; passes since their
+  approval.
+- 209 source files and 17 assets left out, 28 stand-in classes.
+
+### Untestable without a phone
+
+Load time, speed and memory of the new engine on GPU and CPU (its GPU code is a new library); whether
+the model's tool calls behave the same; updating in place and the first encrypted write; the new
+prompts on screen; anything that needs a download; the idle network check.
+
+### Follow-ups, not fixed here
+
+- A model list saved by **Refresh model list** in an older build still wins over the bundled one, so
+  the two dropped models stay listed until the list is refreshed or reset.
+- Files of a model that is no longer listed stay on the phone with no button to delete them.
+
+### Phone test list (Galaxy S25+), APK from the `phoneagent-ci-next` pre-release
+
+1. **Update in place.** Do: before updating, open AI Chat and note one old chat's title and which
+   models are downloaded. If you have DeepSeek-R1-Distill-Qwen-1.5B or Qwen2.5-1.5B-Instruct, delete
+   them now (the new list no longer shows them, so their files would stay on the phone). Then download
+   `PhoneAgent-ci.apk` from `phoneagent-ci-next` and open it. Expect: it updates the installed
+   PhoneAgent (no "App not installed"); the app shows 1.0.25-phoneagent.1-ci; the old chat, the
+   Hugging Face token, the downloaded Gemma 4 models, the accessibility service and the tile are still
+   there. Send: anything that is missing.
+2. **Encrypted data.** Do: AI Chat on Gemma-4-E4B, ask a short question. Force-stop the app, open it
+   again and look at the chat list. Expect: the old chats and the new one are listed and open. Send:
+   yes or no. (From here on, don't install an older build over this one.)
+3. **First load and speed.** Do: in Phone Agent run "When was the University of Bologna founded?" on
+   Gemma-4-E4B, twice. Expect: 1088 with "Evidence: verified" both times. The first load may take
+   longer than before. Send: Copy measurements for both runs, and Copy run log if one fails.
+4. **The other model.** Do: the same task once on Gemma-4-E2B. Expect: 1088. Send: Copy measurements.
+5. **CPU.** Do: in AI Chat's model settings switch Gemma-4-E2B to CPU, ask one question, switch back to
+   GPU, ask again. Expect: answers both times, no crash. Send: roughly how long each answer took.
+6. **Quick Settings tile.** Do: start "Who wrote The Name of the Rose?" from the tile. Expect: it runs
+   on the tile model. Send: the run log's first line.
+7. **One engine loaded.** Do: open AI Chat on Gemma-4-E2B and send a message, then start a Phone Agent
+   task on Gemma-4-E4B. Expect: the chat's model is closed first; the measurements show one engine's memory. Send:
+   Copy measurements.
+8. **Stop during an answer.** Do: start a Phone Agent task and tap Stop while the model is thinking;
+   do that three times. Start one more, open PhoneAgent, swipe Back and open Phone Agent with the
+   other model. Then in AI Chat ask for a long story and leave the chat while it writes. Expect: no
+   crash; the run you switched away from ends and says that another model was opened. Send: how many
+   times it crashed, if at all, and the reason that run shows.
+9. **Agent Chat tool calls.** Do: Agent Chat, ask "What is the hash of hello?", then ask it to add a
+   calendar event for tomorrow at 10. Expect: the hash comes from the calculate-hash skill; the event
+   asks **Allow once** before anything opens, and one question is enough. Send: what it asked and
+   whether the answer took noticeably longer than before.
+10. **Calendar read.** Do: Agent Chat, "What is on my calendar today?". Allow it. Then ask for a
+    Wikipedia lookup in the same chat, with that skill's Allow network on. Expect: PhoneAgent asks
+    before reading, and before the network skill runs. Send: the prompts you saw, in order.
+11. **Your own skills.** Do: if you imported any skill, open the skill list. Expect: your skills and
+    their secrets are there; one whose name looks like another skill's now ends in "-2" and is switched
+    off; data a skill's page had saved starts empty. Send: what is missing, or "no imported skills".
+12. **Mobile Actions and Tiny Garden.** Do: turn on the flashlight in Mobile Actions, plant one seed in
+    Tiny Garden. Expect: both work. Send: any error text.
+13. **MediaPipe tiles.** Do: Scrapbook's Magic touch on one photo, a Smart Album search, one Video
+    Moment Finder search. Expect: all three work. Send: any error text.
+14. **Download by tap.** Do: tap Download on a model you don't have, turn airplane mode on halfway, off
+    again, wait two minutes, then tap Resume. Expect: it stays paused until you tap, then finishes.
+    Send: only if it misbehaves.
+15. **Nothing left out shows up.** Do: look through Home, AI Chat and the model settings. Expect: no
+    Decision Lab, no Photo Check, no dictation or read-aloud button, no Audio tab. Send: anything you
+    find.
+16. **Links don't open the app.** Do: in Firefox, open `https://developers.google.com/edge/gallery/open`.
+    Expect: it stays in Firefox. Send: only if PhoneAgent opens or is offered.
+17. **Idle network, 15 minutes.** Do: with PCAPdroid capturing PhoneAgent only, leave PhoneAgent idle
+    for 15 minutes (open, then in the background). Expect: no connection from PhoneAgent. Send: the
+    connection list, or "none".
+18. **Stop while a skill runs.** Do: Agent Chat, turn on Allow network for query-wikipedia, ask for a
+    Wikipedia summary, allow it and tap Stop while the skill is running. Wait ten seconds. Then open
+    History and tap New chat, twice in a row, and ask something else. Expect: nothing more appears
+    after Stop, no question pops up, the screen never freezes and the new chat answers. Send: what
+    appeared after Stop, if anything.
+19. **A task from the tile while the chat asks.** Do: Agent Chat on Gemma-4-E4B, "What is on my calendar
+    today?", and leave the question open. Start a task from the Quick Settings tile. Afterwards go back
+    to Agent Chat. Expect: the task starts within a few seconds and its Stop works; the old question is
+    gone. Send: only if it hangs or the question is still there.
+20. **Our own links.** Do: download a small model, close PhoneAgent (swipe it away) when it is finished
+    and tap the notification. Expect: PhoneAgent opens on that model or on the model manager. Send:
+    only if it opens somewhere else.
+
+### Audit of the merge, before it was installed (2026-12-22)
+
+Nine independent reviews of the merged code, a second reviewer for every serious finding, and two
+more for the fixes. Fixed, each with a test: Stop, New chat and leaving while a chat tool runs; a
+freeze when Stop met a reset; unloading or switching Phone Agent's model during a run; stored chats
+and logins after a keystore error; custom skills with look-alike names; intents MainActivity keeps;
+and five small ones. What and why: `docs/DECISIONS.md`, "Audit of the merge". Test steps 7, 8 and 11
+changed and 18 to 20 are new.
+
+- Tests: 225 → **280** (253 app, 4 telemetry-stub, 23 build-logic), none failing. The new ones were checked to fail without the fixes.
+- Guard and APK check: pass, nothing added to the allowlist.
+
+### Next step
+
+The owner's phone test.

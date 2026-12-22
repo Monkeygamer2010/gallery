@@ -20,7 +20,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.hardware.Sensor
@@ -28,6 +27,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,6 +51,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,10 +70,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.InsertChart
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlipCameraAndroid
@@ -80,6 +84,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -87,36 +92,42 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -127,28 +138,44 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.common.AudioClip
+import com.google.ai.edge.gallery.common.TextFile
 import com.google.ai.edge.gallery.common.convertWavToMonoWithMaxSeconds
 import com.google.ai.edge.gallery.common.decodeSampledBitmapFromUri
 import com.google.ai.edge.gallery.common.openSafeInputStream
 import com.google.ai.edge.gallery.common.rotateBitmap
 import com.google.ai.edge.gallery.data.MAX_AUDIO_CLIP_COUNT
 import com.google.ai.edge.gallery.data.MAX_IMAGE_COUNT
-import com.google.ai.edge.gallery.data.MAX_IMAGE_COUNT_AI_CORE
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SAMPLE_RATE
 import com.google.ai.edge.gallery.data.Task
-import com.google.ai.edge.gallery.ui.common.getTaskIconColor
+import com.google.ai.edge.gallery.proto.Skill
+import com.google.ai.edge.gallery.skills.SlashSkillMatcher
+import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
+import com.google.ai.edge.gallery.ui.common.PermissionAccessTracker
+import com.google.ai.edge.gallery.ui.common.PermissionDeniedDialog
+import com.google.ai.edge.gallery.ui.common.SandboxedPdf
+import com.google.ai.edge.gallery.ui.common.SendButton
+import com.google.ai.edge.gallery.ui.common.asr.ChatAsrDictationPanel
+import com.google.ai.edge.gallery.ui.common.asr.ChatAsrDictationUiState
+import com.google.ai.edge.gallery.ui.common.asr.rememberChatAsrDictationActions
+import com.google.ai.edge.gallery.ui.common.humanReadableSize
 import com.google.ai.edge.gallery.ui.theme.bodyLargeNarrow
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AGMessageInputText"
+private const val LIVE_METRICS_PROMPT_SCROLL_TIMEOUT_MS = 600L
 
 /** The content shown in the input bar. */
 private enum class InputMode {
   TEXT,
   AUDIO_RECORDER,
+  ASR_DICTATION,
 }
 
 /**
@@ -187,9 +214,12 @@ fun MessageInputText(
   showMcpPicker: Boolean = false,
   showLiveMetricsToggle: Boolean = false,
   isLiveMetricsVisible: Boolean = false,
+  showLiveMetricsPrompt: Boolean = false,
+  onDismissLiveMetricsPrompt: () -> Unit = {},
   onToggleLiveMetrics: () -> Unit = {},
   showImagePicker: Boolean = false,
   showAudioPicker: Boolean = false,
+  showTextFilePicker: Boolean = false,
   showStopButtonWhenInProgress: Boolean = false,
   isContextLimitReached: Boolean = false,
   onImageLimitExceeded: () -> Unit = {},
@@ -200,6 +230,16 @@ fun MessageInputText(
   onPromoteTextInputHistoryItem: (String) -> Unit = {},
   onDeleteTextInputHistoryItem: (String) -> Unit = {},
   onClearTextInputHistory: () -> Unit = {},
+  asrDictationUiState: ChatAsrDictationUiState? = null,
+  onStartAsrDictation:
+    ((onEndedBySession: (transcript: String, failed: Boolean) -> Unit) -> Unit)? =
+    null,
+  onFinishAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = null,
+  onSendAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = onFinishAsrDictation,
+  onCancelAsrDictation: (() -> Unit)? = null,
+  onAsrDictationError: () -> Unit = {},
+  availableSkills: List<Skill> = emptyList(),
+  slashSkillOverlayState: SlashSkillOverlayState? = null,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -207,20 +247,27 @@ fun MessageInputText(
   var showAddContentMenu by remember { mutableStateOf(false) }
   var showTextInputHistorySheet by remember { mutableStateOf(false) }
   var showCameraCaptureBottomSheet by remember { mutableStateOf(false) }
+  @Suppress("DEPRECATION")
   val cameraCaptureSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var showAudioRecorder by remember { mutableStateOf(false) }
+  @Suppress("DEPRECATION")
   val audioRecorderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var pickedImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
   var pickedAudioClips by remember { mutableStateOf<List<AudioClip>>(emptyList()) }
+  var pickedTextFiles by remember { mutableStateOf<List<TextFile>>(emptyList()) }
   var hasFrontCamera by remember { mutableStateOf(false) }
   val sensorObserver = remember { SensorObserver(context) }
 
+  val updatePickedTextFiles: (List<TextFile>) -> Unit = { textFilesList ->
+    pickedTextFiles = textFilesList
+  }
+
   val updatePickedImages: (List<Bitmap>) -> Unit = { bitmaps ->
-    val isAiCore = selectedModel.isAiCore
-    var limit = MAX_IMAGE_COUNT
-    if (isAiCore) {
-      limit = MAX_IMAGE_COUNT_AI_CORE
-    }
+    // Each model declares how many images one chat may carry (see Model.maxImageCount). A model
+    // capped below the app-wide maximum gets the explanatory banner when the user exceeds it;
+    // otherwise the generic "some images ignored" notice is enough.
+    val limit = selectedModel.maxImageCount
+    val hasModelSpecificLimit = limit < MAX_IMAGE_COUNT
     val maxAllowedForThisMessage = (limit - imageCount).coerceAtLeast(0)
 
     val combinedSize = pickedImages.size + bitmaps.size
@@ -230,7 +277,7 @@ fun MessageInputText(
       if (withinLimit) {
         pickedImages + bitmaps
       } else {
-        if (isAiCore) {
+        if (hasModelSpecificLimit) {
           scope.launch(Dispatchers.Main) { onImageLimitExceeded() }
         } else {
           scope.launch(Dispatchers.Main) { onImagesIgnored() }
@@ -259,13 +306,22 @@ fun MessageInputText(
 
   LaunchedEffect(pickedAudioClips) { onPickedAudioClipsChanged(pickedAudioClips) }
 
+  var deniedPermissionKind by remember { mutableStateOf<PermissionAccessKind?>(null) }
+
   // Permission request when taking picture.
   val takePicturePermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
       permissionGranted ->
+      PermissionAccessTracker.onPermissionResult(
+        context,
+        Manifest.permission.CAMERA,
+        permissionGranted,
+      )
+      showAddContentMenu = false
       if (permissionGranted) {
-        showAddContentMenu = false
         showCameraCaptureBottomSheet = true
+      } else {
+        deniedPermissionKind = PermissionAccessKind.CAMERA
       }
     }
 
@@ -279,10 +335,48 @@ fun MessageInputText(
   val recordAudioClipsPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
       permissionGranted ->
+      PermissionAccessTracker.onPermissionResult(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+        permissionGranted,
+      )
       if (permissionGranted) {
         handleClickRecordAudioClip()
+      } else {
+        showAddContentMenu = false
+        deniedPermissionKind = PermissionAccessKind.MICROPHONE
       }
     }
+
+  deniedPermissionKind?.let { kind ->
+    PermissionDeniedDialog(kind = kind, onDismiss = { deniedPermissionKind = null })
+  }
+
+  val asrDictationActions =
+    rememberChatAsrDictationActions(
+      asrDictationUiState = asrDictationUiState,
+      curMessage = curMessage,
+      onValueChanged = onValueChanged,
+      onSendTranscriptMessage = { mergedText ->
+        onSendMessage(
+          createMessagesToSend(
+            pickedImages = pickedImages,
+            audioClips = pickedAudioClips,
+            textFiles = pickedTextFiles,
+            text = mergedText,
+            availableSkills = availableSkills,
+          )
+        )
+        pickedImages = emptyList()
+        pickedAudioClips = emptyList()
+        pickedTextFiles = emptyList()
+      },
+      onStartAsrDictation = onStartAsrDictation,
+      onFinishAsrDictation = onFinishAsrDictation,
+      onSendAsrDictation = onSendAsrDictation,
+      onCancelAsrDictation = onCancelAsrDictation,
+      onAsrDictationError = onAsrDictationError,
+    )
 
   // Registers a photo picker activity launcher in single-select mode.
   val pickMedia =
@@ -326,14 +420,45 @@ fun MessageInputText(
       }
     }
 
+  val pickTextFile =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      if (result.resultCode == Activity.RESULT_OK) {
+        val uris = mutableListOf<Uri>()
+        result.data?.clipData?.let { clipData ->
+          for (i in 0 until clipData.itemCount) {
+            uris.add(clipData.getItemAt(i).uri)
+          }
+        } ?: result.data?.data?.let { uri -> uris.add(uri) }
+        if (uris.isNotEmpty()) {
+          scope.launch(Dispatchers.IO) {
+            handleTextFilesSelected(
+              context = context,
+              uris = uris,
+              onTextFilesSelected = { textFiles ->
+                scope.launch(Dispatchers.Main) {
+                  updatePickedTextFiles(pickedTextFiles + textFiles)
+                }
+              },
+            )
+          }
+        }
+      } else {
+        Log.d(TAG, "Text file picking cancelled.")
+      }
+    }
+
   DisposableEffect(lifecycleOwner) {
     lifecycleOwner.lifecycle.addObserver(sensorObserver)
     onDispose { lifecycleOwner.lifecycle.removeObserver(sensorObserver) }
   }
 
   Column {
-    // A preview panel for the selected images and audio clips.
-    if (pickedImages.isNotEmpty() || pickedAudioClips.isNotEmpty()) {
+    // A preview panel for the selected images, audio clips, and text files.
+    if (
+      pickedImages.isNotEmpty() || pickedAudioClips.isNotEmpty() || pickedTextFiles.isNotEmpty()
+    ) {
       Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -379,6 +504,65 @@ fun MessageInputText(
           }
         }
 
+        for ((index, textFile) in pickedTextFiles.withIndex()) {
+          key(textFile.localPath ?: textFile.name) {
+            Box(contentAlignment = Alignment.TopEnd) {
+              Box(
+                modifier =
+                  Modifier.shadow(2.dp, shape = RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier.padding(end = 16.dp),
+                ) {
+                  Icon(
+                    if (isPdfFile(name = textFile.name, path = textFile.localPath)) {
+                      Icons.Rounded.PictureAsPdf
+                    } else {
+                      Icons.AutoMirrored.Rounded.Article
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                  )
+                  Column {
+                    Text(
+                      text = textFile.name,
+                      style = MaterialTheme.typography.labelMedium,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.widthIn(max = 140.dp),
+                    )
+                    FileSubtitle(
+                      sizeString = textFile.sizeString,
+                      hasText = textFile.content.isNotBlank(),
+                      color =
+                        if (textFile.content.isNotBlank()) {
+                          MaterialTheme.colorScheme.outline
+                        } else {
+                          MaterialTheme.colorScheme.error
+                        },
+                    )
+                  }
+                }
+              }
+              MediaPanelCloseButton {
+                pickedTextFiles = pickedTextFiles.filterIndexed { curIndex, _ -> curIndex != index }
+                // The pending copy is only needed once the file is sent, so delete it when
+                // unstaged.
+                textFile.localPath?.let { path ->
+                  scope.launch(Dispatchers.IO) { File(path).delete() }
+                }
+              }
+            }
+          }
+        }
+
         Spacer(modifier = Modifier.width(16.dp))
       }
     }
@@ -386,8 +570,71 @@ fun MessageInputText(
     val inputMode =
       when {
         showAudioRecorder -> InputMode.AUDIO_RECORDER
+        asrDictationActions.uiState.isDictating -> InputMode.ASR_DICTATION
         else -> InputMode.TEXT
       }
+    val slashMatchResult =
+      remember(curMessage, availableSkills) {
+        if (availableSkills.isEmpty()) {
+          null
+        } else {
+          SlashSkillMatcher.match(input = curMessage, skills = availableSkills)
+        }
+      }
+    val recognizedSkillNames =
+      remember(availableSkills) {
+        availableSkills.mapTo(mutableSetOf()) { SlashSkillMatcher.normalizedName(it.name) }
+      }
+    val textFieldState = rememberTextFieldState(initialText = curMessage)
+    val currentCurMessage by rememberUpdatedState(curMessage)
+    val currentOnValueChanged by rememberUpdatedState(onValueChanged)
+    LaunchedEffect(curMessage) {
+      if (textFieldState.text.toString() != curMessage) {
+        textFieldState.setTextAndPlaceCursorAtEnd(curMessage)
+      }
+    }
+    LaunchedEffect(textFieldState) {
+      snapshotFlow { textFieldState.text.toString() }
+        .collect { newText ->
+          if (newText != currentCurMessage) {
+            currentOnValueChanged(newText)
+          }
+        }
+    }
+
+    val matchedSlashSkills = slashMatchResult?.matchedSkills.orEmpty()
+    val overlayState = slashSkillOverlayState ?: LocalSlashSkillOverlayState.current
+    val shouldShowSlashSuggestions = inputMode == InputMode.TEXT && matchedSlashSkills.isNotEmpty()
+    val onSelectSlashSkill =
+      remember(textFieldState) {
+        { skill: Skill ->
+          val updatedMessage =
+            SlashSkillMatcher.applyingSelection(skill = skill, input = currentCurMessage)
+          textFieldState.setTextAndPlaceCursorAtEnd(updatedMessage)
+          currentOnValueChanged(updatedMessage)
+        }
+      }
+    SideEffect {
+      if (overlayState != null) {
+        overlayState.request =
+          if (shouldShowSlashSuggestions) {
+            SlashSkillOverlayRequest(
+              skills = matchedSlashSkills,
+              query = slashMatchResult?.query?.query.orEmpty(),
+              onSelect = onSelectSlashSkill,
+            )
+          } else {
+            null
+          }
+      }
+    }
+    DisposableEffect(overlayState) {
+      onDispose {
+        overlayState?.request = null
+        overlayState?.anchorCoordinates = null
+      }
+    }
+
     Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 76.dp)) {
       AnimatedContent(targetState = inputMode) { curInputMode ->
         when (curInputMode) {
@@ -397,7 +644,11 @@ fun MessageInputText(
               modifier =
                 Modifier.padding(horizontal = 12.dp)
                   .padding(vertical = 8.dp)
-                  .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                  .onGloballyPositioned { overlayState?.anchorCoordinates = it }
+                  .background(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    RoundedCornerShape(16.dp),
+                  )
             ) {
               // First row: text field for input.
               Row(
@@ -406,59 +657,133 @@ fun MessageInputText(
               ) {
                 // Text field.
                 val cdPromptInput = stringResource(R.string.cd_prompt_input_text_field)
-                TextField(
-                  value = curMessage,
-                  minLines = 1,
-                  maxLines = 3,
-                  onValueChange = onValueChanged,
-                  enabled = !isResettingSession && !modelInitializing,
-                  colors =
-                    TextFieldDefaults.colors(
-                      unfocusedContainerColor = Color.Transparent,
-                      focusedContainerColor = Color.Transparent,
-                      focusedIndicatorColor = Color.Transparent,
-                      unfocusedIndicatorColor = Color.Transparent,
-                      disabledIndicatorColor = Color.Transparent,
-                      disabledContainerColor = Color.Transparent,
+                val inputEnabled = !isResettingSession && !modelInitializing
+                val interactionSource = remember { MutableInteractionSource() }
+                val textFieldScrollState = rememberScrollState()
+                var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+                val pillFillColor = MaterialTheme.colorScheme.primaryContainer
+                val currentFieldText = textFieldState.text.toString()
+                val recognizedSkillRanges =
+                  remember(currentFieldText, recognizedSkillNames) {
+                    SlashSkillMatcher.recognizedTokenRanges(
+                      input = currentFieldText,
+                      skillNames = recognizedSkillNames,
+                    )
+                  }
+                val outputTransformation =
+                  if (recognizedSkillNames.isEmpty()) {
+                    null
+                  } else {
+                    SlashSkillOutputTransformation(
+                      skillNames = recognizedSkillNames,
+                      pillTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                  }
+                val lineLimits =
+                  TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 3)
+                val textFieldColors =
+                  TextFieldDefaults.colors(
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                  )
+                val textFieldDecorator =
+                  TextFieldDefaults.decorator(
+                    state = textFieldState,
+                    enabled = inputEnabled,
+                    lineLimits = lineLimits,
+                    outputTransformation = outputTransformation,
+                    interactionSource = interactionSource,
+                    placeholder = { Text(stringResource(textFieldPlaceHolderRes)) },
+                    colors = textFieldColors,
+                    container = {},
+                  )
+                BasicTextField(
+                  state = textFieldState,
+                  lineLimits = lineLimits,
+                  scrollState = textFieldScrollState,
+                  outputTransformation = outputTransformation,
+                  enabled = inputEnabled,
+                  textStyle =
+                    bodyLargeNarrow.copy(
+                      color =
+                        if (inputEnabled) {
+                          MaterialTheme.colorScheme.onSurface
+                        } else {
+                          MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        }
                     ),
-                  textStyle = bodyLargeNarrow,
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  interactionSource = interactionSource,
+                  onTextLayout = { getResult -> textLayoutResult = getResult() },
                   modifier = Modifier.weight(1f).semantics { contentDescription = cdPromptInput },
-                  placeholder = { Text(stringResource(textFieldPlaceHolderRes)) },
+                  decorator = { innerTextField ->
+                    textFieldDecorator.Decoration {
+                      Box(
+                        modifier =
+                          Modifier.drawBehind {
+                            val layout = textLayoutResult ?: return@drawBehind
+                            drawSlashSkillPills(
+                              layout = layout,
+                              input = currentFieldText,
+                              recognizedRanges = recognizedSkillRanges,
+                              pillFillColor = pillFillColor,
+                              verticalScrollOffsetPx = textFieldScrollState.value.toFloat(),
+                            )
+                          }
+                      ) {
+                        innerTextField()
+                      }
+                    }
+                  },
                 )
                 Spacer(modifier = Modifier.width(4.dp))
               }
 
               // Second row: buttons to add extra content, and the action button.
+              val toolbarScrollState = rememberScrollState()
+              val enableLiveMetricsToggle = !inProgress && !isResettingSession && !modelInitializing
+              val showPromptLabel =
+                showLiveMetricsToggle && showLiveMetricsPrompt && enableLiveMetricsToggle
+              LaunchedEffect(showPromptLabel) {
+                if (showPromptLabel) {
+                  // Follow toolbarScrollState.maxValue across layout frames as AnimatedVisibility
+                  // expands the prompt pill at the trailing end of the toolbar.
+                  withTimeoutOrNull(LIVE_METRICS_PROMPT_SCROLL_TIMEOUT_MS) {
+                    snapshotFlow { toolbarScrollState.maxValue }
+                      .collect { maxValue ->
+                        if (maxValue > 0) {
+                          toolbarScrollState.scrollTo(maxValue)
+                        }
+                      }
+                  }
+                }
+              }
               Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).offset(y = (-8).dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
                 Row(
+                  modifier = Modifier.weight(1f).horizontalScroll(toolbarScrollState),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                   // A plus button to show a popup menu to add stuff to the chat.
                   Box() {
                     val enableAddButton = !inProgress && !isResettingSession && !modelInitializing
-                    OutlinedIconButton(
+                    IconButton(
                       enabled = enableAddButton,
                       onClick = { showAddContentMenu = true },
                       colors =
                         IconButtonDefaults.iconButtonColors(
+                          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                           disabledContentColor =
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                         ),
-                      border =
-                        IconButtonDefaults.outlinedIconButtonBorder(true)
-                          .copy(
-                            brush =
-                              SolidColor(
-                                MaterialTheme.colorScheme.outlineVariant.copy(
-                                  alpha = if (enableAddButton) 1f else 0.1f
-                                )
-                              )
-                          ),
                     ) {
                       Icon(
                         Icons.Outlined.Add,
@@ -472,11 +797,14 @@ fun MessageInputText(
                       onDismissRequest = { showAddContentMenu = false },
                     ) {
                       if (showImagePicker) {
-                        val isImageLimitExceededForAiCore =
-                          selectedModel.isAiCore &&
-                            (imageCount + pickedImages.size) >= MAX_IMAGE_COUNT_AI_CORE
-                        val enableAddImageMenuItems =
-                          (imageCount + pickedImages.size) < MAX_IMAGE_COUNT
+                        // Models capped below the app-wide maximum keep the menu items enabled at
+                        // their limit so that tapping one explains the limit (banner) instead of
+                        // silently greying out; at the app-wide maximum the items are disabled.
+                        val attachedImageCount = imageCount + pickedImages.size
+                        val isImageLimitExceededForModel =
+                          selectedModel.maxImageCount < MAX_IMAGE_COUNT &&
+                            attachedImageCount >= selectedModel.maxImageCount
+                        val enableAddImageMenuItems = attachedImageCount < MAX_IMAGE_COUNT
                         val isImageSupported = selectedModel.supportImage
                         val imageItemColors =
                           MenuDefaults.itemColors(
@@ -506,23 +834,27 @@ fun MessageInputText(
                               showAddContentMenu = false
                               return@DropdownMenuItem
                             }
-                            if (isImageLimitExceededForAiCore) {
+                            if (isImageLimitExceededForModel) {
                               onImageLimitExceeded()
                               showAddContentMenu = false
                               return@DropdownMenuItem
                             }
                             // Check permission
-                            when (PackageManager.PERMISSION_GRANTED) {
-                              // Already got permission. Call the lambda.
-                              ContextCompat.checkSelfPermission(
+                            when {
+                              PermissionAccessTracker.isPermissionGranted(
                                 context,
-                                Manifest.permission.CAMERA,
+                                PermissionAccessKind.CAMERA,
                               ) -> {
                                 showAddContentMenu = false
                                 showCameraCaptureBottomSheet = true
                               }
-
-                              // Otherwise, ask for permission
+                              PermissionAccessTracker.isPermissionDenied(
+                                context,
+                                PermissionAccessKind.CAMERA,
+                              ) -> {
+                                showAddContentMenu = false
+                                deniedPermissionKind = PermissionAccessKind.CAMERA
+                              }
                               else -> {
                                 takePicturePermissionLauncher.launch(Manifest.permission.CAMERA)
                               }
@@ -549,7 +881,7 @@ fun MessageInputText(
                               showAddContentMenu = false
                               return@DropdownMenuItem
                             }
-                            if (isImageLimitExceededForAiCore) {
+                            if (isImageLimitExceededForModel) {
                               onImageLimitExceeded()
                               showAddContentMenu = false
                               return@DropdownMenuItem
@@ -598,16 +930,20 @@ fun MessageInputText(
                               return@DropdownMenuItem
                             }
                             // Check permission
-                            when (PackageManager.PERMISSION_GRANTED) {
-                              // Already got permission. Call the lambda.
-                              ContextCompat.checkSelfPermission(
+                            when {
+                              PermissionAccessTracker.isPermissionGranted(
                                 context,
-                                Manifest.permission.RECORD_AUDIO,
+                                PermissionAccessKind.MICROPHONE,
                               ) -> {
                                 handleClickRecordAudioClip()
                               }
-
-                              // Otherwise, ask for permission
+                              PermissionAccessTracker.isPermissionDenied(
+                                context,
+                                PermissionAccessKind.MICROPHONE,
+                              ) -> {
+                                showAddContentMenu = false
+                                deniedPermissionKind = PermissionAccessKind.MICROPHONE
+                              }
                               else -> {
                                 recordAudioClipsPermissionLauncher.launch(
                                   Manifest.permission.RECORD_AUDIO
@@ -657,6 +993,43 @@ fun MessageInputText(
                         )
                       }
 
+                      if (showTextFilePicker) {
+                        DropdownMenuItem(
+                          text = {
+                            Row(
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                              Icon(Icons.AutoMirrored.Rounded.Article, contentDescription = null)
+                              Text(stringResource(R.string.media_picker_import_text_file))
+                            }
+                          },
+                          onClick = {
+                            showAddContentMenu = false
+
+                            // Show file picker for text, markdown, and PDF files.
+                            val intent =
+                              Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                val mimeTypes =
+                                  arrayOf(
+                                    "text/plain",
+                                    "text/markdown",
+                                    "text/x-markdown",
+                                    "application/pdf",
+                                    "text/*",
+                                    "application/octet-stream",
+                                  )
+                                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                  .addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              }
+                            pickTextFile.launch(intent)
+                          },
+                        )
+                      }
                       // Prompt history.
                       DropdownMenuItem(
                         text = {
@@ -738,29 +1111,38 @@ fun MessageInputText(
 
                   // Live metrics toggle.
                   if (showLiveMetricsToggle) {
-                    val enableLiveMetricsToggle = !isResettingSession && !modelInitializing
-                    IconToggleButton(
+                    LiveMetricsToggleButton(
                       checked = isLiveMetricsVisible,
-                      onCheckedChange = { onToggleLiveMetrics() },
                       enabled = enableLiveMetricsToggle,
-                      colors =
-                        IconButtonDefaults.iconToggleButtonColors(
-                          containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                          disabledContainerColor =
-                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-                          disabledContentColor =
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
-                          checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                          checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                    ) {
-                      Icon(
-                        Icons.Outlined.InsertChart,
-                        contentDescription = stringResource(R.string.cd_toggle_live_metrics),
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
+                      showPromptLabel = showPromptLabel,
+                      onToggle = {
+                        onDismissLiveMetricsPrompt()
+                        onToggleLiveMetrics()
+                      },
+                    )
+                  }
+                }
+
+                // Voice input (speech-to-text) button.
+                if (onStartAsrDictation != null && !(inProgress && showStopButtonWhenInProgress)) {
+                  IconButton(
+                    enabled =
+                      !inProgress &&
+                        !isResettingSession &&
+                        !modelInitializing &&
+                        !isContextLimitReached,
+                    onClick = asrDictationActions.onStartDictation,
+                  ) {
+                    Icon(
+                      Icons.Rounded.Mic,
+                      contentDescription = stringResource(R.string.asr_dictation_start_desc),
+                      tint =
+                        if (asrDictationActions.isMicPermissionDenied) {
+                          LocalContentColor.current.copy(alpha = 0.38f)
+                        } else {
+                          LocalContentColor.current
+                        },
+                    )
                   }
                 }
 
@@ -784,37 +1166,30 @@ fun MessageInputText(
                 }
                 // Send button.
                 else {
-                  IconButton(
+                  SendButton(
                     enabled =
                       !inProgress &&
                         !isResettingSession &&
                         !isContextLimitReached &&
-                        (curMessage.isNotEmpty() || pickedAudioClips.isNotEmpty()),
+                        (curMessage.isNotEmpty() ||
+                          pickedAudioClips.isNotEmpty() ||
+                          pickedTextFiles.isNotEmpty()),
                     onClick = {
                       var message = curMessage.trim()
                       onSendMessage(
                         createMessagesToSend(
                           pickedImages = pickedImages,
                           audioClips = pickedAudioClips,
+                          textFiles = pickedTextFiles,
                           text = message,
+                          availableSkills = availableSkills,
                         )
                       )
                       pickedImages = emptyList()
                       pickedAudioClips = emptyList()
+                      pickedTextFiles = emptyList()
                     },
-                    colors =
-                      IconButtonDefaults.iconButtonColors(
-                        containerColor = getTaskIconColor(task = task),
-                        disabledContainerColor = getTaskIconColor(task = task).copy(alpha = 0.3f),
-                      ),
-                  ) {
-                    Icon(
-                      Icons.AutoMirrored.Rounded.Send,
-                      contentDescription = stringResource(R.string.cd_send_prompt_icon),
-                      modifier = Modifier.offset(x = 2.dp),
-                      tint = Color.White,
-                    )
-                  }
+                  )
                 }
               }
             }
@@ -839,6 +1214,15 @@ fun MessageInputText(
                 onSetAudioRecorderVisible(false)
               },
             )
+
+          // Voice input.
+          InputMode.ASR_DICTATION ->
+            ChatAsrDictationPanel(
+              uiState = asrDictationActions.uiState,
+              onCancel = asrDictationActions.onCancelDictation,
+              onStop = asrDictationActions.onStopDictation,
+              onSend = asrDictationActions.onSendDictation,
+            )
         }
       }
     }
@@ -854,11 +1238,14 @@ fun MessageInputText(
           createMessagesToSend(
             pickedImages = pickedImages,
             audioClips = pickedAudioClips,
+            textFiles = pickedTextFiles,
             text = item,
+            availableSkills = availableSkills,
           )
         )
         pickedImages = emptyList()
         pickedAudioClips = emptyList()
+        pickedTextFiles = emptyList()
         onPromoteTextInputHistoryItem(item)
       },
       onHistoryItemDeleted = onDeleteTextInputHistoryItem,
@@ -1158,7 +1545,9 @@ private fun checkFrontCamera(context: Context, callback: (Boolean) -> Unit) {
 private fun createMessagesToSend(
   pickedImages: List<Bitmap>,
   audioClips: List<AudioClip>,
+  textFiles: List<TextFile> = listOf(),
   text: String,
+  availableSkills: List<Skill> = emptyList(),
 ): List<ChatMessage> {
   val messages: MutableList<ChatMessage> = mutableListOf()
 
@@ -1197,11 +1586,132 @@ private fun createMessagesToSend(
   }
   messages.addAll(audioMessages)
 
+  // Add file messages.
+  for (textFile in textFiles) {
+    messages.add(
+      ChatMessageFile(
+        name = textFile.name,
+        content = textFile.content,
+        sizeString = textFile.sizeString,
+        uri = textFile.uri,
+        side = ChatSide.USER,
+        localPath = textFile.localPath,
+      )
+    )
+  }
+
   if (text.isNotEmpty()) {
-    messages.add(ChatMessageText(content = text, side = ChatSide.USER))
+    val normalizedText = SlashSkillMatcher.normalizeSkillSlashes(text, availableSkills)
+    messages.add(ChatMessageText(content = normalizedText, side = ChatSide.USER))
   }
 
   return messages
+}
+
+private suspend fun handleTextFilesSelected(
+  context: Context,
+  uris: List<Uri>,
+  onTextFilesSelected: (List<TextFile>) -> Unit,
+) {
+  val textFiles: MutableList<TextFile> = mutableListOf()
+  for (uri in uris) {
+    try {
+      var displayName: String? = null
+      var fileSize: Long = -1L
+
+      if (uri.scheme == "content") {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex != -1) {
+              displayName = cursor.getString(nameIndex)
+            }
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            // The size column can be NULL for stream-based providers, in which case the size of the
+            // local copy is used instead.
+            if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
+              fileSize = cursor.getLong(sizeIndex)
+            }
+          }
+        }
+      }
+
+      if (displayName.isNullOrBlank()) {
+        displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "file.txt"
+      }
+
+      val mimeType = if (uri.scheme == "content") context.contentResolver.getType(uri) else null
+      val isPdf = (mimeType == "application/pdf") || displayName.endsWith(".pdf", ignoreCase = true)
+
+      // Keep an app-private copy of the file so it can be reopened later (e.g. from chat history)
+      // after the temporary read permission for the picked uri is gone.
+      val localFile =
+        copyToLocalAttachmentFile(
+          context = context,
+          uri = uri,
+          extension =
+            if (isPdf) "pdf" else displayName.substringAfterLast('.', missingDelimiterValue = ""),
+        )
+      if (localFile == null) {
+        Log.e(TAG, "Failed to copy picked file from uri $uri")
+        continue
+      }
+
+      // PDFs are attached even when no text can be extracted (e.g. scanned PDFs, or devices that
+      // do not support text extraction), so their pages can still be viewed and the model can tell
+      // the user that it cannot read them. See formatAttachedFilePrompt.
+      val content =
+        if (isPdf) {
+          SandboxedPdf.extractText(context, localFile).orEmpty().also {
+            if (it.isEmpty()) {
+              Log.w(TAG, "No readable text extracted from PDF: $displayName")
+            }
+          }
+        } else {
+          localFile.readText(Charsets.UTF_8)
+        }
+
+      if (isPdf || content.isNotBlank()) {
+        if (fileSize < 0) {
+          fileSize = localFile.length()
+        }
+        val sizeString = fileSize.humanReadableSize(si = false)
+        textFiles.add(
+          TextFile(
+            name = displayName,
+            content = content,
+            sizeString = sizeString,
+            uri = uri,
+            localPath = localFile.absolutePath,
+          )
+        )
+      } else {
+        localFile.delete()
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "Error reading text file from uri $uri", e)
+    }
+  }
+  if (textFiles.isNotEmpty()) {
+    onTextFilesSelected(textFiles)
+  }
+}
+
+/**
+ * Copies the content behind [uri] into a pending attachment file with the given [extension] in the
+ * app's cache dir. Returns the copied file, or null if the uri could not be opened.
+ */
+private fun copyToLocalAttachmentFile(context: Context, uri: Uri, extension: String): File? {
+  val inputStream = openSafeInputStream(context, uri) ?: return null
+  val safeExtension = extension.filter { it.isLetterOrDigit() }.take(8)
+  val fileName =
+    "attachment_pending_${UUID.randomUUID()}" +
+      if (safeExtension.isEmpty()) "" else ".$safeExtension"
+  val file = File(context.cacheDir, fileName)
+  inputStream.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+  return file
 }
 
 /**

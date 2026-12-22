@@ -48,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -437,7 +438,7 @@ fun AddOrEditSkillBottomSheet(
   if (showDiscardDialog) {
     AlertDialog(
       onDismissRequest = { showDiscardDialog = false },
-      title = { Text(stringResource(R.string.discard_changes_dialog_title)) },
+      title = { Text(stringResource(R.string.skill_editor_discard_changes_dialog_title)) },
       text = { Text(stringResource(R.string.discard_changes_dialog_content)) },
       confirmButton = {
         Button(

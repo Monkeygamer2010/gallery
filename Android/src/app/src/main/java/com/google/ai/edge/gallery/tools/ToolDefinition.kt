@@ -17,20 +17,75 @@
 package com.google.ai.edge.gallery.tools
 
 import com.google.ai.edge.litertlm.ToolSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 
 /**
  * Execution context injected into [ToolDefinition] before each loop turn. Responsible for
- * publishing real-time status and permission prompts from running tools.
+ * publishing causally ordered tool progress updates and interactive permission/UI prompts from
+ * running tools.
  *
  * @property taskId Identifies the specific Gallery feature or task executing the tool.
- * @property actionChannel Channel used by tools to publish live status events or emit dynamic UI
- *   side-effects.
+ * @property sensitiveDataGuard Consent state for sensitive user data, scoped to the conversation
+ *   this context was created for. It is stateful and compared by identity, so copies of this
+ *   context share the same consent. Deliberately has no default: every new context must decide
+ *   whether it continues an existing conversation's consent or starts a new one.
+ * @property actionChannel Channel used by tools to emit interactive UI side-effect and permission
+ *   requests that await a response via [kotlinx.coroutines.CompletableDeferred].
+ * @property onProgress Optional synchronous callback wired by the active runtime stream to emit
+ *   causally ordered [ToolProgressEvent]s ahead of subsequent model output or terminal events.
+ * @property turnJob PhoneAgent fork: the running turn; tools run under it and end with it.
  */
 data class ToolExecutionContext(
   val taskId: String,
+  val sensitiveDataGuard: SensitiveDataGuard,
   val actionChannel: SendChannel<ToolAction>? = null,
-)
+  val onProgress: ((ToolProgressEvent) -> Unit)? = null,
+  val turnJob: Job? = null,
+) {
+  /**
+   * Returns whether a tool may read [type] data with the model-supplied [details], asking the user
+   * on [actionChannel] if needed. See [SensitiveDataGuard.requestRead].
+   */
+  suspend fun requestSensitiveRead(type: SensitiveDataType, details: String): Boolean =
+    sensitiveDataGuard.requestRead(type = type, details = details, actionChannel = actionChannel)
+
+  /**
+   * Returns whether [scriptName] of a skill may run with [data], asking the user on [actionChannel]
+   * if needed. See [SensitiveDataGuard.requestSkillRun].
+   */
+  suspend fun requestSkillRun(
+    skillName: String,
+    isBuiltIn: Boolean,
+    scriptName: String,
+    data: String,
+    requireSecret: Boolean = false,
+  ): Boolean =
+    sensitiveDataGuard.requestSkillRun(
+      skillName = skillName,
+      isBuiltIn = isBuiltIn,
+      scriptName = scriptName,
+      data = data,
+      actionChannel = actionChannel,
+      requireSecret = requireSecret,
+    )
+
+  /**
+   * Returns whether a side-effecting action [actionName] may execute with [parameters], asking the
+   * user on [actionChannel] per call. See [SensitiveDataGuard.requestActionExecution].
+   */
+  suspend fun requestActionExecution(actionName: String, parameters: String): Boolean =
+    sensitiveDataGuard.requestActionExecution(
+      actionName = actionName,
+      parameters = parameters,
+      actionChannel = actionChannel,
+    )
+
+  /** Publishes a causally ordered [ToolProgressEvent] to the active agent stream, if attached. */
+  fun reportProgress(event: ToolProgressEvent) {
+    onProgress?.invoke(event)
+  }
+}
 
 /**
  * ToolDefinition interface extending LiteRT-LM's [ToolSet]. It represents a single tool. All

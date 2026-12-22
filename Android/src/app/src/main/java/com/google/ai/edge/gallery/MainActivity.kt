@@ -25,7 +25,6 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -50,10 +49,13 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.google.ai.edge.gallery.common.PermissionsResultListener
 import com.google.ai.edge.gallery.common.VirtualDevicePermissionsHost
+import com.google.ai.edge.gallery.ui.common.MobileDataDownloadConfirmationHost
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import com.google.ai.edge.gallery.phoneagent.os.NoKeyboardLearning
 import com.google.ai.edge.gallery.phoneagent.os.optOutOfOsCapture
+import com.google.ai.edge.gallery.phoneagent.os.withOnlyInternalLink
 import com.google.ai.edge.gallery.ui.theme.GalleryTheme
+import com.google.ai.edge.gallery.ui.theme.SystemBars
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
 import dagger.hilt.android.AndroidEntryPoint
@@ -78,6 +80,9 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // PhoneAgent fork: keep only our own links. First, so that nothing reads the original intent,
+    // and on every create, because the system hands over the original again after process death.
+    intent = intent.withOnlyInternalLink()
     // We intentionally pass null to discard the saved instance state bundle.
     // This prevents Jetpack Compose from automatically restoring the previous screen
     // and forces the app to start cleanly on the Home Screen after an OS kill.
@@ -94,6 +99,8 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
           NoKeyboardLearning {
           Surface(modifier = Modifier.fillMaxSize()) {
             GalleryApp(modelManagerViewModel = modelManagerViewModel)
+            // Asks before downloading over mobile data, whichever screen started the download.
+            MobileDataDownloadConfirmationHost(modelManagerViewModel = modelManagerViewModel)
 
             // Fade out a "mask" that has the same color as the background of the splash screen
             // to reveal the actual app content.
@@ -168,12 +175,7 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
       }
     }
 
-    enableEdgeToEdge()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      // Fix for three-button nav not properly going edge-to-edge.
-      // See: https://issuetracker.google.com/issues/298296168
-      window.isNavigationBarContrastEnforced = false
-    }
+    SystemBars.configureEdgeToEdge(window)
     // Keep the screen on while the app is running for better demo experience.
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     // PhoneAgent fork: no content capture, autofill or Recents screenshot. It touches the window,
@@ -182,8 +184,9 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
   }
 
   override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    setIntent(intent)
+    val trusted = intent.withOnlyInternalLink() // PhoneAgent fork: same as in onCreate
+    super.onNewIntent(trusted)
+    setIntent(trusted)
   }
 
   override fun onRequestPermissionsResult(

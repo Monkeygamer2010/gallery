@@ -19,14 +19,14 @@ package com.google.ai.edge.gallery.tools
 import com.squareup.moshi.JsonClass
 import kotlinx.coroutines.CompletableDeferred
 
-/** Enumerates the types of action events produced by running tool definitions. */
+/** Enumerates the types of interactive action requests produced by running tool definitions. */
 enum class ToolActionName() {
   CALL_JS_SKILL,
-  SKILL_PROGRESS,
   ASK_INFO,
   REQUEST_PERMISSION,
   ASK_MCP_TOOL_CALL_PERMISSION,
   CONFIRM_TOOL_CALL, // PhoneAgent fork: phoneagent.confirm.ConfirmToolCallAction
+  ASK_SENSITIVE_DATA_PERMISSION,
 }
 
 /**
@@ -44,12 +44,15 @@ open class ToolAction(val name: ToolActionName)
  * @property url The URL or local asset path of the target JavaScript skill script.
  * @property data A JSON-formatted input string passed into the script execution.
  * @property secret An optional secret (e.g., API token) injected into the script if required.
+ * @property skillName The canonical name of the skill being executed, or empty when callers fall
+ *   back to deriving the skill name from [url].
  * @property result Completed with the raw JSON result string produced by the JS execution.
  */
 class CallJsToolAction(
   val url: String,
   val data: String,
   val secret: String = "",
+  val skillName: String = "",
   val result: CompletableDeferred<String> = CompletableDeferred(),
   // PhoneAgent fork: the skill's "Allow network" switch, and how many requests the sandbox refused.
   val allowNetwork: Boolean = false,
@@ -72,25 +75,6 @@ class AskInfoToolAction(
 ) : ToolAction(name = ToolActionName.ASK_INFO)
 
 /**
- * Emitted to publish real-time progress events or execution status items to the agent chat UI.
- *
- * @property label The concise status summary shown in the progress panel (e.g., "Calling JS
- *   script...").
- * @property inProgress Whether this step is actively running or completed.
- * @property addItemTitle Optional title for an expanded detailed item added to the progress log.
- * @property addItemDescription Optional multi-line details or parameters shown under
- *   [addItemTitle].
- * @property customData Optional tool or skill metadata associated with this progress item.
- */
-class SkillProgressToolAction(
-  val label: String,
-  val inProgress: Boolean,
-  val addItemTitle: String = "",
-  val addItemDescription: String = "",
-  val customData: Any? = null,
-) : ToolAction(name = ToolActionName.SKILL_PROGRESS)
-
-/**
  * Emitted to request an Android system permission (e.g., calendar or camera access) required by a
  * tool or intent.
  *
@@ -109,14 +93,80 @@ enum class PermissionResult {
   ALWAYS_ALLOW,
 }
 
+/** The user's decision on an [AskSensitiveDataPermissionAction]. */
+enum class SensitiveDataDecision {
+  DENY,
+  ALLOW_ONCE,
+  /** Allow without asking again for the rest of the current conversation. */
+  ALLOW_FOR_CONVERSATION,
+}
+
+/** Categories of permission-gated user data that a tool can read into the conversation. */
+enum class SensitiveDataType {
+  CALENDAR
+}
+
+/** A decision that an [AskSensitiveDataPermissionAction] asks the user to make. */
+sealed interface SensitiveDataRequest {
+  /**
+   * A tool is about to read [type] data from the device into the conversation.
+   *
+   * @property details The model-supplied parameters of the read (e.g. the date to read).
+   */
+  data class Read(val type: SensitiveDataType, val details: String) : SensitiveDataRequest
+
+  /**
+   * A third-party skill's script is about to run while sensitive data may be in the conversation.
+   *
+   * @property skillName The name of the skill.
+   * @property scriptName The model-chosen script file to load, which the skill also receives.
+   * @property data The model-supplied data passed to the script.
+   */
+  data class ShareWithSkill(val skillName: String, val scriptName: String, val data: String) :
+    SensitiveDataRequest
+
+  /**
+   * A third-party or secret-requiring skill script is about to run.
+   *
+   * @property skillName The name of the skill.
+   * @property scriptName The model-chosen script file to load.
+   * @property data The model-supplied data passed to the script.
+   */
+  data class RunSkill(val skillName: String, val scriptName: String, val data: String) :
+    SensitiveDataRequest
+
+  /**
+   * A side-effecting system action / Android intent is about to run on the model's behalf.
+   *
+   * @property actionName The intent or action name (e.g. `send_email`, `schedule_notification`).
+   * @property parameters The model-supplied JSON parameters for the action.
+   */
+  data class RunAction(val actionName: String, val parameters: String) : SensitiveDataRequest
+}
+
+/**
+ * Emitted to ask the user before sensitive user data is accessed on the model's behalf. Unlike
+ * [RequestPermissionToolAction], which asks once for an Android runtime permission, this is asked
+ * per conversation so that a prompt-injected model cannot read the data silently.
+ *
+ * @property request What the user is asked to allow.
+ * @property result Completed with the user's decision.
+ */
+class AskSensitiveDataPermissionAction(
+  val request: SensitiveDataRequest,
+  val result: CompletableDeferred<SensitiveDataDecision> = CompletableDeferred(),
+) : ToolAction(name = ToolActionName.ASK_SENSITIVE_DATA_PERMISSION)
+
 /**
  * Emitted to request user permission for a specific Model Context Protocol (MCP) tool invocation.
  *
+ * @property serverUrl The URL of the MCP server hosting the tool about to be executed.
  * @property toolName The name of the MCP tool about to be executed.
  * @property argument The JSON string of arguments to be passed to the MCP tool.
  * @property result Completed with the user's decision ([PermissionResult]).
  */
 class AskMcpToolCallPermissionAction(
+  val serverUrl: String,
   val toolName: String,
   val argument: String,
   val result: CompletableDeferred<PermissionResult> = CompletableDeferred(),

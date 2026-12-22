@@ -20,6 +20,7 @@ import com.google.ai.edge.gallery.phoneagent.os.limitNativeEngineLogging
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.google.ai.edge.gallery.common.ImageUtils
 import com.google.ai.edge.gallery.common.cleanUpMediapipeTaskErrorMessage
 import com.google.ai.edge.gallery.common.metrics.InferenceStatus
 import com.google.ai.edge.gallery.common.metrics.MetricsTracker
@@ -38,7 +39,10 @@ import com.google.ai.edge.gallery.data.markInitializationStarted
 import com.google.ai.edge.gallery.data.markInitialized
 import com.google.ai.edge.gallery.data.resetInitialization
 import com.google.ai.edge.gallery.data.supportModelBenchmark
+import com.google.ai.edge.gallery.phoneagent.engine.RunningTurn
+import com.google.ai.edge.gallery.phoneagent.engine.endWith
 import com.google.ai.edge.gallery.runtime.CleanUpListener
+import com.google.ai.edge.gallery.runtime.EXTRA_CONTEXT_MAX_OUTPUT_TOKENS
 import com.google.ai.edge.gallery.runtime.LlmConversationInstance
 import com.google.ai.edge.gallery.runtime.LlmModelHelper
 import com.google.ai.edge.gallery.runtime.ResultListener
@@ -56,7 +60,6 @@ import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolProvider
-import java.io.ByteArrayOutputStream
 import java.util.Collections
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val TAG = "AGLlmChatModelHelper"
 private const val EXTRA_CONTEXT_EPHEMERAL_INFERENCE = "aicore_ephemeral_inference"
@@ -75,7 +79,8 @@ private const val EXTRA_CONTEXT_EPHEMERAL_INFERENCE = "aicore_ephemeral_inferenc
  *
  * @param engine The underlying LiteRT-LM [Engine] managing model weights and hardware acceleration.
  * @param conversation The active [Conversation] session handling prompt history and token
- *   generation.
+ *   generation, or null when the engine is loaded but no conversation has been created yet (after
+ *   [LlmChatModelHelper.loadModel], or after a failed [LlmChatModelHelper.resetConversation]).
  * @param metricsTracker Optional [MetricsTracker] collecting per-turn latency, throughput, memory,
  *   and battery telemetry. Null when the instance is handed in from an external cache (e.g. a
  *   shared agent conversation manager), because the engine initialization for that path runs
@@ -84,15 +89,52 @@ private const val EXTRA_CONTEXT_EPHEMERAL_INFERENCE = "aicore_ephemeral_inferenc
  */
 data class LlmModelInstance(
   val engine: Engine,
-  var conversation: Conversation,
+  var conversation: Conversation?,
   val metricsTracker: MetricsTracker? = null,
 ) : LlmConversationInstance {
   val activeEphemeralConversations: MutableSet<Conversation> =
     Collections.synchronizedSet(mutableSetOf())
 
-  override fun getTokenCount(): Int = conversation.getTokenCount()
+  /** Serializes cancelling and closing conversations; a cancel racing a close crashes natively. */
+  val conversationLock = Any()
 
-  override fun sendMessage(prompt: String): Message = conversation.sendMessage(prompt)
+  /**
+   * Returns the active [conversation].
+   *
+   * @throws IllegalStateException if no conversation has been created yet.
+   */
+  fun requireConversation(): Conversation =
+    checkNotNull(conversation) { "No active conversation. Call resetConversation() first." }
+
+  override fun getTokenCount(): Int = conversation?.getTokenCount() ?: 0
+
+  /** PhoneAgent fork: the chat turn that was sent last; it may have ended. */
+  @Volatile
+  var runningTurn: RunningTurn? = null
+    private set
+
+  /** PhoneAgent fork: the job the tools of the turn that is sent next run under. */
+  @Volatile var toolJob: Job? = null
+
+  /** PhoneAgent fork: called before a message is sent; the caller ends the turn. */
+  fun startTurn(conversation: Conversation): RunningTurn {
+    val tools = toolJob
+    return RunningTurn {
+        tools?.cancel() // a tool that waits for the owner or a server would keep the turn alive
+        synchronized(conversationLock) { if (conversation.isAlive) conversation.cancelProcess() }
+      }
+      .also { runningTurn = it }
+  }
+
+  override fun sendMessage(prompt: String, maxOutputTokens: Int?): Message {
+    val conversation = requireConversation()
+    val turn = startTurn(conversation) // PhoneAgent fork
+    return try {
+      conversation.sendMessage(prompt, maxOutputToken = maxOutputTokens)
+    } finally {
+      turn.end()
+    }
+  }
 }
 
 object LlmChatModelHelper : LlmModelHelper {
@@ -102,7 +144,6 @@ object LlmChatModelHelper : LlmModelHelper {
   @Suppress("GlobalCoroutineDispatchers", "AndroidLintDispatcherUsage")
   internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
-  @OptIn(ExperimentalApi::class) // opt-in experimental flags
   override fun initialize(
     context: Context,
     model: Model,
@@ -123,6 +164,68 @@ object LlmChatModelHelper : LlmModelHelper {
       onDone("")
       return
     }
+    val error =
+      loadEngine(
+        context = context,
+        model = model,
+        taskId = taskId,
+        supportImage = supportImage,
+        supportAudio = supportAudio,
+      ) { engine ->
+        createConversation(
+          engine = engine,
+          model = model,
+          systemInstruction = systemInstruction,
+          tools = tools,
+          enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+          initialMessages = initialMessages,
+          enableResponseFormat = enableResponseFormat,
+        )
+      }
+    onDone(error ?: "")
+  }
+
+  override suspend fun loadModel(
+    context: Context,
+    model: Model,
+    taskId: String,
+    supportImage: Boolean,
+    supportAudio: Boolean,
+    onProgress: (String) -> Unit,
+  ): String? =
+    withContext(ioDispatcher) {
+      if (model.instance != null) {
+        Log.d(TAG, "Model '${model.name}' already loaded in LlmChatModelHelper. Skipping.")
+        model.markInitialized()
+        return@withContext null
+      }
+      loadEngine(
+        context = context,
+        model = model,
+        taskId = taskId,
+        supportImage = supportImage,
+        supportAudio = supportAudio,
+        createInitialConversation = null,
+      )
+    }
+
+  /**
+   * Creates and initializes the LiteRT-LM engine for [model], then marks the model initialized with
+   * a new [LlmModelInstance].
+   *
+   * @param createInitialConversation creates the conversation stored on the new instance, or null
+   *   to load the engine without a conversation.
+   * @return null if the engine loaded successfully, or an error message otherwise.
+   */
+  @OptIn(ExperimentalApi::class) // opt-in experimental flags
+  private fun loadEngine(
+    context: Context,
+    model: Model,
+    taskId: String,
+    supportImage: Boolean,
+    supportAudio: Boolean,
+    createInitialConversation: ((Engine) -> Conversation)?,
+  ): String? {
     model.markInitializationStarted()
     // Prepare options.
     val maxTokens =
@@ -208,15 +311,7 @@ object LlmChatModelHelper : LlmModelHelper {
 
       val conversation =
         try {
-          createConversation(
-            engine = engine,
-            model = model,
-            systemInstruction = systemInstruction,
-            tools = tools,
-            enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
-            initialMessages = initialMessages,
-            enableResponseFormat = enableResponseFormat,
-          )
+          createInitialConversation?.invoke(engine)
         } catch (e: Exception) {
           try {
             engine.close()
@@ -234,11 +329,10 @@ object LlmChatModelHelper : LlmModelHelper {
       val errorMsg = cleanUpMediapipeTaskErrorMessage(e.message ?: "Unknown error")
       model.markInitializationFailed(errorMsg)
       metricsTracker.onModelInitialized()
-      onDone(errorMsg)
-      return
+      return errorMsg
     }
     metricsTracker.onModelInitialized()
-    onDone("")
+    return null
   }
 
   override fun resetConversation(
@@ -251,40 +345,76 @@ object LlmChatModelHelper : LlmModelHelper {
     initialMessages: List<Message>,
     enableResponseFormat: Boolean,
   ) {
-    try {
-      Log.d(TAG, "Resetting conversation for model '${model.name}'")
-
-      val instance = model.instance as LlmModelInstance? ?: return
-      try {
-        instance.conversation.close()
-      } catch (e: Exception) {
-        Log.w(TAG, "Failed to close previous conversation: ${e.message}", e)
-      }
-      val shouldEnableImage = supportImage
-      val shouldEnableAudio = supportAudio
-      Log.d(TAG, "Enable image: $shouldEnableImage, enable audio: $shouldEnableAudio")
-      Log.d(TAG, "Enable response format: $enableResponseFormat")
-
-      val newConversation =
-        createConversation(
-          engine = instance.engine,
-          model = model,
-          systemInstruction = systemInstruction,
-          tools = tools,
-          enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
-          initialMessages = initialMessages,
-          enableResponseFormat = enableResponseFormat,
-        )
-      instance.conversation = newConversation
-      // The replacement conversation starts on an empty KV cache, so per-session token accounting
-      // and sensor histories are rewound to match. This also clears a turn left active by closing
-      // the old conversation mid-flight.
-      instance.metricsTracker?.resetSession()
-
-      Log.d(TAG, "Resetting done")
-    } catch (e: Exception) {
-      Log.d(TAG, "Failed to reset conversation", e)
+    if (model.instance == null) {
+      return
     }
+    try {
+      resetConversationOrThrow(
+        model = model,
+        supportImage = supportImage,
+        supportAudio = supportAudio,
+        systemInstruction = systemInstruction,
+        tools = tools,
+        enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+        initialMessages = initialMessages,
+        enableResponseFormat = enableResponseFormat,
+      )
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to reset conversation", e)
+    }
+  }
+
+  override fun resetConversationOrThrow(
+    model: Model,
+    supportImage: Boolean,
+    supportAudio: Boolean,
+    systemInstruction: Contents?,
+    tools: List<ToolProvider>,
+    enableConversationConstrainedDecoding: Boolean,
+    initialMessages: List<Message>,
+    enableResponseFormat: Boolean,
+  ) {
+    Log.d(TAG, "Resetting conversation for model '${model.name}'")
+    val instance =
+      checkNotNull(model.instance as? LlmModelInstance) { "Model '${model.name}' is not loaded." }
+    // PhoneAgent fork: one cancel is lost while a tool runs, and close() waits for the whole turn.
+    instance.runningTurn?.stopAndWait()
+    try {
+      synchronized(instance.conversationLock) {
+        // Cancel first: close() waits for any in-flight generation while holding the lock.
+        instance.conversation?.let { conversation ->
+          try {
+            conversation.cancelProcess()
+          } catch (e: Exception) {
+            Log.w(TAG, "Failed to cancel previous conversation: ${e.message}")
+          }
+          conversation.close()
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to close previous conversation: ${e.message}", e)
+    }
+    // Drop the closed conversation so that a failure below leaves no conversation rather than a
+    // closed one.
+    instance.conversation = null
+    Log.d(TAG, "Enable image: $supportImage, enable audio: $supportAudio")
+    Log.d(TAG, "Enable response format: $enableResponseFormat")
+
+    instance.conversation =
+      createConversation(
+        engine = instance.engine,
+        model = model,
+        systemInstruction = systemInstruction,
+        tools = tools,
+        enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+        initialMessages = initialMessages,
+        enableResponseFormat = enableResponseFormat,
+      )
+    // The replacement conversation starts on an empty KV cache, so per-session token accounting
+    // and sensor histories are rewound to match. This also clears a turn left active by closing
+    // the old conversation mid-flight.
+    instance.metricsTracker?.resetSession()
+    Log.d(TAG, "Resetting done")
   }
 
   @OptIn(ExperimentalApi::class) // opt-in experimental flags
@@ -306,7 +436,11 @@ object LlmChatModelHelper : LlmModelHelper {
       if (accelerator == Accelerator.NPU || accelerator == Accelerator.TPU) {
         null
       } else {
-        SamplerConfig(topK = topK, topP = topP.toDouble(), temperature = temperature.toDouble())
+        SamplerConfig(
+          topK = topK,
+          topP = topP.toDouble(),
+          temperature = temperature.toDouble(),
+        )
       }
     ExperimentalFlags.enableConversationConstrainedDecoding = enableConversationConstrainedDecoding
     return try {
@@ -325,37 +459,42 @@ object LlmChatModelHelper : LlmModelHelper {
 
   @OptIn(ExperimentalApi::class) // opt-in experimental flags
   override fun cleanUp(model: Model, onDone: () -> Unit) {
-    if (model.instance == null) {
-      return
-    }
-
-    val instance = model.instance as LlmModelInstance
+    val instance = model.instance as? LlmModelInstance ?: return
 
     val snapshotEphemerals = instance.activeEphemeralConversations.toList()
     instance.activeEphemeralConversations.clear()
-    for (ephemeral in snapshotEphemerals) {
+    instance.runningTurn?.stopAndWait() // PhoneAgent fork: as in resetConversationOrThrow
+    synchronized(instance.conversationLock) {
+      for (ephemeral in snapshotEphemerals) {
+        try {
+          ephemeral.cancelProcess()
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to cancel ephemeral conversation during cleanup: ${e.message}")
+        }
+        try {
+          ephemeral.close()
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to close ephemeral conversation during cleanup: ${e.message}")
+        }
+      }
+
       try {
-        ephemeral.cancelProcess()
+        instance.conversation?.cancelProcess()
       } catch (e: Exception) {
-        Log.w(TAG, "Failed to cancel ephemeral conversation during cleanup: ${e.message}")
+        Log.w(TAG, "Failed to cancel the conversation: ${e.message}")
       }
       try {
-        ephemeral.close()
+        instance.conversation?.close()
       } catch (e: Exception) {
-        Log.w(TAG, "Failed to close ephemeral conversation during cleanup: ${e.message}")
+        Log.e(TAG, "Failed to close the conversation: ${e.message}")
       }
-    }
 
-    try {
-      instance.conversation.close()
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to close the conversation: ${e.message}")
-    }
-
-    try {
-      instance.engine.close()
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to close the engine: ${e.message}")
+      // PhoneAgent fork: under the lock too, because Phone Agent may be using this engine.
+      try {
+        instance.engine.close()
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to close the engine: ${e.message}")
+      }
     }
 
     instance.metricsTracker?.resetSession()
@@ -373,22 +512,27 @@ object LlmChatModelHelper : LlmModelHelper {
 
   override fun stopResponse(model: Model) {
     val instance = model.instance as? LlmModelInstance ?: return
-    try {
-      // Signal the native engine to cancel first. The engine's worker thread will finalize
-      // `TimeDecodeTurnEnd()` in `BenchmarkInfo` and then invoke
-      // `MessageCallback.onError(CancellationException)`, which calls `metricsTracker.cancelTurn()`
-      // at the exact point when engine benchmark and KV-cache token counts are ready.
-      instance.conversation.cancelProcess()
-    } catch (e: Exception) {
-      Log.w(TAG, "Failed to cancel conversation process", e)
-      val unused = instance.metricsTracker?.cancelTurn()
-    }
-    for (ephemeral in instance.activeEphemeralConversations.toList()) {
-      try {
-        ephemeral.cancelProcess()
-      } catch (e: Exception) {
-        Log.w(TAG, "Failed to cancel ephemeral conversation process", e)
+    // PhoneAgent fork: this runs on the main thread, so it never waits for conversationLock, which a
+    // reset or clean-up holds until the old turn has ended. The turn, not the conversation, is
+    // captured here: a late cancel must not reach the next one.
+    //
+    // The engine's worker thread will finalize `TimeDecodeTurnEnd()` in `BenchmarkInfo` and then
+    // invoke `MessageCallback.onError(CancellationException)`, which calls
+    // `metricsTracker.cancelTurn()` at the exact point when engine benchmark and KV-cache token
+    // counts are ready.
+    val turn = instance.runningTurn
+    val ephemerals = instance.activeEphemeralConversations.toList()
+    CoroutineScope(ioDispatcher).launch {
+      for (ephemeral in ephemerals) {
+        try {
+          synchronized(instance.conversationLock) {
+            if (ephemeral.isAlive) ephemeral.cancelProcess()
+          }
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed to cancel ephemeral conversation process", e)
+        }
       }
+      turn?.stopAndWait()
     }
   }
 
@@ -443,6 +587,10 @@ object LlmChatModelHelper : LlmModelHelper {
         )
       } else {
         instance.conversation
+          ?: run {
+            onError("No active conversation. Reset the conversation before running inference.")
+            return
+          }
       }
 
     val ephemeralClosed = AtomicBoolean(false)
@@ -456,7 +604,7 @@ object LlmChatModelHelper : LlmModelHelper {
       // self-join their own native LiteRT-LM worker thread.
       CoroutineScope(ioDispatcher).launch {
         try {
-          conversation.close()
+          synchronized(instance.conversationLock) { conversation.close() }
         } catch (e: Exception) {
           Log.w(TAG, "Failed to close ephemeral conversation: ${e.message}", e)
         }
@@ -469,7 +617,7 @@ object LlmChatModelHelper : LlmModelHelper {
         coroutineScope?.coroutineContext?.get(Job)?.invokeOnCompletion { cause ->
           if (cause != null) {
             try {
-              conversation.cancelProcess()
+              synchronized(instance.conversationLock) { conversation.cancelProcess() }
             } catch (e: Exception) {
               Log.w(TAG, "Failed to cancel ephemeral conversation on scope cancellation", e)
             }
@@ -482,11 +630,12 @@ object LlmChatModelHelper : LlmModelHelper {
     if (!isEphemeral) {
       instance.metricsTracker?.startTurn(conversation.asSession())
     }
+    val turn = if (isEphemeral) null else instance.startTurn(conversation) // PhoneAgent fork
     try {
       // Step 2: Assemble multimodal prompt attachments (images, audio clips, and text).
       val contents = mutableListOf<Content>()
       for (image in images) {
-        contents.add(Content.ImageBytes(image.toPngByteArray()))
+        contents.add(Content.ImageBytes(ImageUtils.encodeTga(image)))
       }
       for (audioClip in audioClips) {
         contents.add(Content.AudioBytes(audioClip))
@@ -499,6 +648,11 @@ object LlmChatModelHelper : LlmModelHelper {
       // Step 3: Configure extra runtime parameters (such as thinking reasoning mode).
       val enableThinking = extraContext["enable_thinking"] == "true"
       val finalExtraContext: Map<String, Any> = extraContext + ("enable_thinking" to enableThinking)
+      // Caps the reply length when the caller sets EXTRA_CONTEXT_MAX_OUTPUT_TOKENS. Without the
+      // cap, a constrained reply whose schema allows unlimited whitespace can decode until the KV
+      // cache is full.
+      val maxOutputTokens =
+        extraContext[EXTRA_CONTEXT_MAX_OUTPUT_TOKENS]?.toIntOrNull()?.takeIf { it > 0 }
 
       // Step 4: Dispatch asynchronous streaming inference to the native LiteRT-LM engine.
       conversation.sendMessageAsync(
@@ -551,10 +705,12 @@ object LlmChatModelHelper : LlmModelHelper {
               onError("Error: ${throwable.message}")
             }
           }
-        },
+        }.let { turn?.endWith(it) ?: it }, // PhoneAgent fork
         finalExtraContext,
+        maxOutputToken = maxOutputTokens,
       )
     } catch (e: Exception) {
+      turn?.end() // PhoneAgent fork
       if (isEphemeral) {
         closeEphemeralConversationOnce()
       } else {
@@ -567,11 +723,5 @@ object LlmChatModelHelper : LlmModelHelper {
       }
       throw e
     }
-  }
-
-  private fun Bitmap.toPngByteArray(): ByteArray {
-    val stream = ByteArrayOutputStream()
-    this.compress(Bitmap.CompressFormat.PNG, 100, stream)
-    return stream.toByteArray()
   }
 }

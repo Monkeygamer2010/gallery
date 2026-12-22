@@ -19,6 +19,7 @@ package com.google.ai.edge.gallery.customtasks.common
 import android.content.Context
 import androidx.compose.runtime.Composable
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.litertlm.Contents
 import kotlinx.coroutines.CoroutineScope
@@ -98,10 +99,15 @@ interface CustomTask {
   /**
    * Called to clean up resources associated with a model.
    *
+   * Implementations must invoke `onDone` exactly once when cleanup is finished, including when
+   * there is nothing to clean up. Before re-initializing the same model, `ModelManagerViewModel`'s
+   * `initializeModel` waits for this callback, up to a timeout, so failing to invoke it delays
+   * re-entering the task's screen.
+   *
    * @param context The application context.
    * @param coroutineScope The coroutine scope for asynchronous operations.
    * @param model The `Model` object to be cleaned up.
-   * @param onDone A callback function to be invoked when cleanup is complete.
+   * @param onDone A callback function to be invoked exactly once when cleanup is complete.
    */
   fun cleanUpModelFn(
     context: Context,
@@ -127,6 +133,14 @@ interface CustomTask {
    * @param model The `Model` object whose extra data files are being deleted.
    */
   fun onDeleteExtraDataFn(context: Context, model: Model) {}
+
+  /**
+   * Optional sectioned model selection screen shown in place of the regular model list, for tasks
+   * that need several models picked together (for example a main model plus speech models).
+   * Defaults to `null`, which keeps the regular model list.
+   */
+  val modelSelectionConfig: ModelSelectionConfig?
+    get() = null
 
   /**
    * The main Composable UI for your custom task's detail screen.

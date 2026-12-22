@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,6 +73,7 @@ import com.google.ai.edge.gallery.data.ConfigKey
 import com.google.ai.edge.gallery.data.ConfigKeys
 import com.google.ai.edge.gallery.data.IMPORTS_DIR
 import com.google.ai.edge.gallery.data.ModelUtils
+import com.google.ai.edge.gallery.data.PreparedModelImport
 import com.google.ai.edge.gallery.huggingface.HuggingFaceApiClient
 import com.google.ai.edge.gallery.huggingface.extractHfUrlInfo
 import com.google.ai.edge.gallery.proto.ImportedModel
@@ -87,6 +89,7 @@ import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -111,11 +114,49 @@ fun ModelImportDialog(
   onDone: (ImportedModel) -> Unit,
   defaultValues: Map<ConfigKey, Any> = emptyMap(),
   accessToken: String? = null,
+  accessTokenProvider: suspend () -> String? = { accessToken },
+  prepareModelImport:
+    (
+      rawUriOrUrl: String,
+      rawFileName: String,
+      rawDisplayFileName: String,
+      defaultFallbackDisplayName: String,
+    ) -> PreparedModelImport =
+    { rawUriOrUrl, rawFileName, rawDisplayFileName, defaultFallbackDisplayName ->
+      ModelUtils.prepareModelImport(
+        rawUriOrUrl = rawUriOrUrl,
+        rawFileName = rawFileName,
+        rawDisplayFileName = rawDisplayFileName,
+        defaultFallbackDisplayName = defaultFallbackDisplayName,
+        existingModels = emptyList(),
+      )
+    },
+  ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   val context = LocalContext.current
-  val info = remember { getFileSizeAndDisplayNameFromUri(context = context, uri = uri) }
-  var fileSize by remember { mutableLongStateOf(info.first) }
-  val fileName by remember { mutableStateOf(ensureValidFileName(info.second)) }
+  val defaultFallbackDisplayName = stringResource(R.string.model_import_default_display_name)
+  val info = remember(uri) { getFileSizeAndDisplayNameFromUri(context = context, uri = uri) }
+  var fileSize by remember(uri) { mutableLongStateOf(info.first) }
+  val rawFileName = remember(info) { ensureValidFileName(info.second) }
+  val downloadUrl = remember(uri) { getDownloadUrl(uri) }
+  val preparedImport =
+    remember(
+      uri,
+      downloadUrl,
+      rawFileName,
+      info.second,
+      defaultFallbackDisplayName,
+      prepareModelImport,
+    ) {
+      prepareModelImport(
+        if (isHttpOrHttps(uri)) downloadUrl else "",
+        rawFileName,
+        info.second,
+        defaultFallbackDisplayName,
+      )
+    }
+  val fileName = preparedImport.fileName
+  val defaultDisplayName = preparedImport.defaultDisplayName
   val importConfigs =
     remember(uri) {
       Config.createLlmImportConfigs(
@@ -132,12 +173,13 @@ fun ModelImportDialog(
     if (isHttpOrHttps(uri)) {
       isFetchingSize = true
       try {
-        val downloadUrl = getDownloadUrl(uri)
+        val resolvedToken = accessToken ?: withContext(ioDispatcher) { accessTokenProvider() }
         val size =
           fetchFileSize(
             urlStr = downloadUrl,
-            huggingFaceAccessToken = accessToken,
             hfApiClient = huggingFaceApiClient,
+            huggingFaceAccessToken = resolvedToken,
+            ioDispatcher = ioDispatcher,
           )
         if (size > 0L) {
           fileSize = size
@@ -151,35 +193,43 @@ fun ModelImportDialog(
     }
   }
 
-  val initialValues: Map<String, Any> = remember {
-    mutableMapOf<String, Any>().apply {
-      for (config in importConfigs) {
-        put(config.key.label, config.defaultValue)
-      }
-      put(ConfigKeys.NAME.label, fileName)
-      // TODO: support other types.
-      put(ConfigKeys.MODEL_TYPE.label, "LLM")
+  val initialValues: Map<String, Any> =
+    remember(uri, defaultDisplayName) {
+      mutableMapOf<String, Any>().apply {
+        for (config in importConfigs) {
+          put(config.key.label, config.defaultValue)
+        }
+        put(ConfigKeys.NAME.label, defaultDisplayName)
+        put(ConfigKeys.MODEL_TYPE.label, "LLM")
 
-      for ((key, value) in defaultValues) {
-        put(key.label, value)
+        for ((key, value) in defaultValues) {
+          put(key.label, value)
+        }
       }
     }
-  }
-  val values: SnapshotStateMap<String, Any> = remember {
-    mutableStateMapOf<String, Any>().apply { putAll(initialValues) }
-  }
+  val values: SnapshotStateMap<String, Any> =
+    remember(uri, initialValues) {
+      mutableStateMapOf<String, Any>().apply { putAll(initialValues) }
+    }
+  val editedDisplayName = (values[ConfigKeys.NAME.label] as? String)?.trim().orEmpty()
   val interactionSource = remember { MutableInteractionSource() }
 
-  Dialog(onDismissRequest = onDismiss) {
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
     val focusManager = LocalFocusManager.current
     Card(
       modifier =
-        Modifier.fillMaxWidth().clickable(
-          interactionSource = interactionSource,
-          indication = null, // Disable the ripple effect
-        ) {
-          focusManager.clearFocus()
-        },
+        Modifier.padding(horizontal = 24.dp, vertical = 24.dp)
+          .widthIn(max = 560.dp)
+          .fillMaxWidth()
+          .clickable(
+            interactionSource = interactionSource,
+            indication = null, // Disable the ripple effect
+          ) {
+            focusManager.clearFocus()
+          },
       shape = RoundedCornerShape(16.dp),
     ) {
       Column(
@@ -211,12 +261,12 @@ fun ModelImportDialog(
 
           // Import button
           Button(
-            // Disable the import button while fetching file size for URI.
-            enabled = !isFetchingSize,
+            // Disable the import button while fetching file size for URI or when name is blank.
+            enabled = !isFetchingSize && editedDisplayName.isNotEmpty(),
             onClick = {
-              val downloadUrl = getDownloadUrl(uri)
               val importedModel = importedModel {
                 this.fileName = fileName
+                this.displayName = editedDisplayName
                 this.fileSize = fileSize
                 this.url = if (isHttpOrHttps(uri)) downloadUrl else ""
                 this.llmConfig = ModelUtils.createImportedLlmConfig(values)
@@ -252,6 +302,7 @@ fun ModelImportingDialog(
   uri: Uri,
   info: ImportedModel,
   onDismiss: () -> Unit,
+  onError: (String) -> Unit = {},
   onDone: (ImportedModel) -> Unit,
 ) {
   var error by remember { mutableStateOf("") }
@@ -269,7 +320,10 @@ fun ModelImportingDialog(
       uri = uri,
       onDone = { onDone(info) },
       onProgress = { progress = it },
-      onError = { error = it },
+      onError = {
+        error = it
+        onError(it)
+      },
     )
   }
 
@@ -294,7 +348,7 @@ fun ModelImportingDialog(
           // Progress bar.
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-              "${info.fileName} (${info.fileSize.humanReadableSize()})",
+              "${info.displayName.ifEmpty { info.fileName }} (${info.fileSize.humanReadableSize()})",
               style = MaterialTheme.typography.labelSmall,
             )
             val animatedProgress = remember { Animatable(0f) }
@@ -372,42 +426,48 @@ private fun importModel(
     }
 
     // Import by copying the file over.
-    val outputFile = File(modelsDir, "$IMPORTS_DIR/$fileName")
-    val outputStream = FileOutputStream(outputFile)
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    var bytesRead: Int
-    var lastSetProgressTs: Long = 0
-    var importedBytes = 0L
     val inputStream = openSafeInputStream(context, uri)
-    try {
-      if (inputStream != null) {
-        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-          ensureActive()
-          outputStream.write(buffer, 0, bytesRead)
-          importedBytes += bytesRead
+    if (inputStream == null) {
+      Log.e(TAG, "Failed to open input stream for $uri")
+      withContext(Dispatchers.Main) { onError(context.getString(R.string.failed_to_import)) }
+      return@launch
+    }
 
-          // Report progress every 200 ms.
-          val curTs = System.currentTimeMillis()
-          if (curTs - lastSetProgressTs > 200) {
-            Log.d(TAG, "importing progress: $importedBytes, $fileSize")
-            lastSetProgressTs = curTs
-            if (fileSize != 0L) {
-              onProgress(importedBytes.toFloat() / fileSize.toFloat())
+    val outputFile = File(modelsDir, "$IMPORTS_DIR/$fileName")
+    try {
+      FileOutputStream(outputFile).use { outputStream ->
+        inputStream.use { stream ->
+          val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+          var bytesRead: Int
+          var lastSetProgressTs: Long = 0
+          var importedBytes = 0L
+          while (stream.read(buffer).also { bytesRead = it } != -1) {
+            ensureActive()
+            outputStream.write(buffer, 0, bytesRead)
+            importedBytes += bytesRead
+
+            // Report progress every 200 ms.
+            val curTs = System.currentTimeMillis()
+            if (curTs - lastSetProgressTs > 200) {
+              Log.d(TAG, "importing progress: $importedBytes, $fileSize")
+              lastSetProgressTs = curTs
+              if (fileSize != 0L) {
+                onProgress(importedBytes.toFloat() / fileSize.toFloat())
+              }
             }
           }
         }
       }
     } catch (e: CancellationException) {
+      outputFile.delete()
       throw e
     } catch (e: Exception) {
       Log.e(TAG, "Failed to import model", e)
+      outputFile.delete()
       withContext(Dispatchers.Main) {
         onError(e.message ?: context.getString(R.string.failed_to_import))
       }
       return@launch
-    } finally {
-      inputStream?.close()
-      outputStream.close()
     }
     Log.d(TAG, "import done")
     withContext(Dispatchers.Main) {
@@ -466,15 +526,16 @@ private fun getDownloadUrl(uri: Uri): String {
  */
 private suspend fun fetchFileSize(
   urlStr: String,
-  huggingFaceAccessToken: String? = null,
   hfApiClient: HuggingFaceApiClient,
+  huggingFaceAccessToken: String? = null,
+  ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ): Long =
-  withContext(Dispatchers.IO) {
+  withContext(ioDispatcher) {
     if (HuggingFaceApiClient.isHuggingFaceUrl(urlStr)) {
       return@withContext fetchHuggingFaceFileSize(
         urlStr = urlStr,
-        huggingFaceAccessToken = huggingFaceAccessToken,
         hfApiClient = hfApiClient,
+        huggingFaceAccessToken = huggingFaceAccessToken,
       )
     }
     return@withContext fetchHttpFileSize(urlStr)
@@ -483,8 +544,8 @@ private suspend fun fetchFileSize(
 /** Fetches the file size using the Hugging Face API client. */
 private suspend fun fetchHuggingFaceFileSize(
   urlStr: String,
-  huggingFaceAccessToken: String? = null,
   hfApiClient: HuggingFaceApiClient,
+  huggingFaceAccessToken: String? = null,
 ): Long {
   val urlInfo = extractHfUrlInfo(urlStr)
   val modelId = urlInfo.modelId

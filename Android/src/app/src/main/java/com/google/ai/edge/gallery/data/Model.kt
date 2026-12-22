@@ -127,6 +127,12 @@ data class Model(
   /** LLM-specific parameters and capability flags. */
   val llmProfile: LlmProfile? = null,
 
+  /** TTS-specific parameters for supplementary Text-to-Speech models. */
+  val ttsProfile: TtsProfile? = null,
+
+  /** ASR-specific parameters for supplementary speech recognition models. */
+  val asrProfile: AsrProfile? = null,
+
   /**
    * The model category declared by the allowlist, or `null` to derive it from the attached profile.
    * See [modelType].
@@ -159,12 +165,19 @@ data class Model(
   //
   var normalizedName: String = "",
   // TODO(jingjin): use a "queue" system to manage model init and cleanup.
-  var cleanUpAfterInit: Boolean = false,
+  @Volatile var cleanUpAfterInit: Boolean = false,
   var configValues: Map<String, Any> = mapOf(),
   var prevConfigValues: Map<String, Any> = mapOf(),
 ) {
   val isLlm: Boolean
     get() = llmProfile != null
+
+  /**
+   * The maximum number of images the user may attach over one chat with this model. Comes from the
+   * model's [LlmProfile]; models without one fall back to the app-wide [MAX_IMAGE_COUNT].
+   */
+  val maxImageCount: Int
+    get() = llmProfile?.maxImageCount ?: MAX_IMAGE_COUNT
 
   /**
    * The model category. Models other than [ModelType.TASK] are supplementary models that are not
@@ -174,6 +187,7 @@ data class Model(
     get() =
       declaredModelType
         ?: when {
+          ttsProfile != null -> ModelType.TTS
           else -> ModelType.TASK
         }
 
@@ -181,6 +195,9 @@ data class Model(
     get() = modelType != ModelType.TASK
 
   init {
+    require(llmProfile == null || ttsProfile == null) {
+      "Model '$name' cannot have both llmProfile and ttsProfile."
+    }
     normalizedName = NORMALIZE_NAME_REGEX.replace(name, "_")
   }
 

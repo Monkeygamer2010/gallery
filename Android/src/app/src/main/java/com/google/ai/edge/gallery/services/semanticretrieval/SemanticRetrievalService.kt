@@ -23,6 +23,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import androidx.core.net.toUri
+import com.google.ai.edge.gallery.data.Accelerator
 import com.google.mediapipe.tasks.components.containers.AudioData
 import com.google.mediapipe.tasks.core.AudioPart
 import com.google.mediapipe.tasks.core.EmbeddingProvider
@@ -253,7 +254,10 @@ open class SemanticRetrievalService(
         }
       }
 
-    fun decodeMetadataFromStore(metadata: Map<String, String>): Map<String, String> = buildMap {
+    fun decodeMetadataFromStore(
+      metadata: Map<String, String>,
+      parts: List<Part> = emptyList(),
+    ): Map<String, String> = buildMap {
       for ((key, value) in metadata) {
         if (
           !key.startsWith(USER_METADATA_KEY_PREFIX) && "$USER_METADATA_KEY_PREFIX$key" !in metadata
@@ -264,6 +268,17 @@ open class SemanticRetrievalService(
       for ((key, value) in metadata) {
         if (key.startsWith(USER_METADATA_KEY_PREFIX)) {
           put(key.removePrefix(USER_METADATA_KEY_PREFIX), value)
+        }
+      }
+      if (get("text").isNullOrEmpty() && parts.isNotEmpty()) {
+        val textContent =
+          parts
+            .filterIsInstance<TextPart>()
+            .mapNotNull { it.text.takeIf(String::isNotEmpty) }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("\n")
+        if (textContent != null) {
+          put("text", textContent)
         }
       }
     }
@@ -429,7 +444,7 @@ open class SemanticRetrievalService(
       SemanticRetrievalResult(
         id = record.id,
         embeddings = record.embeddings,
-        metadata = decodeMetadataFromStore(record.metadata.orEmpty()),
+        metadata = decodeMetadataFromStore(record.metadata.orEmpty(), record.content),
         similarityScore = null,
       )
     }
@@ -628,10 +643,11 @@ open class SemanticRetrievalService(
           val embeddingsMap = vectorStore.get(records.map { it.id() }).associateBy { it.id }
           return@withContext records
             .map { record ->
+              val parts = record.content().ifEmpty { embeddingsMap[record.id()]?.content.orEmpty() }
               SemanticRetrievalResult(
                 id = record.id(),
                 embeddings = embeddingsMap[record.id()]?.embeddings ?: FloatArray(0),
-                metadata = decodeMetadataFromStore(record.metadata().orEmpty()),
+                metadata = decodeMetadataFromStore(record.metadata().orEmpty(), parts),
                 similarityScore = record.score().toFloat(),
               )
             }
@@ -660,7 +676,7 @@ open class SemanticRetrievalService(
           SemanticRetrievalResult(
             id = record.id,
             embeddings = emb,
-            metadata = decodeMetadataFromStore(record.metadata.orEmpty()),
+            metadata = decodeMetadataFromStore(record.metadata.orEmpty(), record.content),
             similarityScore = if (emb.isNotEmpty()) cosineSimilarity(queryVec, emb) else null,
           )
         }
@@ -686,7 +702,7 @@ open class SemanticRetrievalService(
             SemanticRetrievalResult(
               id = record.id,
               embeddings = emb,
-              metadata = decodeMetadataFromStore(record.metadata.orEmpty()),
+              metadata = decodeMetadataFromStore(record.metadata.orEmpty(), record.content),
               similarityScore = score,
             )
           }
@@ -727,6 +743,21 @@ open class SemanticRetrievalService(
       "On-device embedder failed to generate text embedding"
     }
   }
+
+  /**
+   * Local file path of the `.litertlm` embedding model when backed by [UniversalOnDeviceEmbedder],
+   * or `null` when unavailable (e.g. in-memory test services).
+   */
+  open val modelPath: String?
+    get() = (onDeviceEmbedder as? UniversalOnDeviceEmbedder)?.takeIf { it.isAvailable() }?.modelPath
+
+  /**
+   * Hardware accelerator configured on the underlying [UniversalOnDeviceEmbedder], or `null` when
+   * unavailable.
+   */
+  open val accelerator: Accelerator?
+    get() =
+      (onDeviceEmbedder as? UniversalOnDeviceEmbedder)?.takeIf { it.isAvailable() }?.accelerator
 
   override fun close() {
     if (isClosed) return

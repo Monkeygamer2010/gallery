@@ -34,10 +34,13 @@ import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.McpServers
+import com.google.ai.edge.gallery.proto.Skill
+import com.google.ai.edge.gallery.skills.ConversationSkillsProvider
 import com.google.ai.edge.gallery.skills.SkillManager
+import com.google.ai.edge.gallery.skills.SkillPromptFormatter
 import com.google.ai.edge.gallery.skills.SkillsProvider
-import com.google.ai.edge.gallery.skills.formatSelectedSkills
 import com.google.ai.edge.gallery.tools.RuntimeToolDispatcher
 import com.google.ai.edge.litertlm.Contents
 import dagger.Module
@@ -77,7 +80,7 @@ const val DEFAULT_SYSTEM_PROMPT =
   FLOW A: SKILL EXECUTION
   ==================================================
 
-  2. Find the most relevant skill from the --- SKILLS --- list. You MUST NOT use `run_intent` or `runMcpTool` under any circumstances at this step.
+  2. Find the most relevant skill from the --- SKILLS --- list. You MUST NOT use `run_intent` or `runMcpTool` under any circumstances at this step. If a user specifies a skill using "/", make sure the skill you select EXACTLY matches the user's requested skill.
 
   3. Use the `load_skill` tool to read its instructions. Follow the skill's instructions exactly to complete the task.
      - You MUST NOT output any intermediate thoughts or status updates. No exceptions!
@@ -91,13 +94,14 @@ const val DEFAULT_SYSTEM_PROMPT =
   4. Find the most relevant tool from the --- MCP TOOLS --- list.
 
   5. Call the `runMcpTool` tool with the following parameters:
+     - `serverUrl`: The exact server URL from the tool entry above.
      - `toolName`: The name of the tool to run. Use the exact name from the list above. Do not hallucinate the name. Pay attention to casing and plurals.
      - `input`: The input JSON object that matches the tool's expected input schema.
 
   6. Output ONLY the final result returned by the tool. You MUST NOT output any intermediate thoughts or status updates. No exceptions!
   """
 
-val DEFAULT_SYSTEM_PROMPT_TRIMMED = DEFAULT_SYSTEM_PROMPT.trimIndent()
+val DEFAULT_SYSTEM_PROMPT_TRIMMED: String = DEFAULT_SYSTEM_PROMPT.trimIndent()
 
 // The default system prompt for the agent chat task with only skills.
 const val DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY =
@@ -110,7 +114,7 @@ const val DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY =
 
   ___SKILLS___
 
-  After this step you MUST go to next step. You MUST NOT use `run_intent` under any circumstances at this step.
+  If a user specifies a skill using "/", make sure the skill you select EXACTLY matches the user's requested skill. After this step you MUST go to next step. You MUST NOT use `run_intent` under any circumstances at this step.
 
   2. If a relevant skill exists, use the `load_skill` tool to read its instructions. You MUST NOT use `run_intent` under any circumstances at this step.
 
@@ -119,7 +123,8 @@ const val DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY =
   4. If no relevant skill is found, output "No relevant skills found" and stop.
   """
 
-val DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY_TRIMMED = DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY.trimIndent()
+val DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY_TRIMMED: String =
+  DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY.trimIndent()
 
 class AgentChatTask
 @Inject
@@ -157,10 +162,33 @@ constructor(
     systemInstruction: Contents?,
     onDone: (String) -> Unit,
   ) {
+    // AICore runs chat-only via AICoreModelHelper without LiteRT skills, MCP servers, or tool-
+    // routing prompt expansion so LiteRT FLOW A / FLOW B instructions never leak into Gemini Nano.
+    if (model.isAiCore) {
+      val aiCoreSystemPrompt =
+        resolveAiCoreAgentSystemPrompt(systemInstruction?.toString()).ifEmpty { null }
+      coroutineScope.launch(Dispatchers.Default) {
+        val config =
+          AgentRuntimeConfig(
+            model = model,
+            taskId = task.id,
+            supportImage = task.isVisionEnabled(model),
+            supportAudio = task.isAudioEnabled(model),
+            enableConversationConstrainedDecoding = false,
+            systemInstruction = aiCoreSystemPrompt,
+          )
+        executor.initialize(context = context, config = config, onDone = onDone)
+      }
+      return
+    }
+
     val initialSystemPrompt = systemInstruction?.toString() ?: task.defaultSystemPrompt
     coroutineScope.launch(Dispatchers.Default) {
       val skillsJob = launch {
-        agentTools.skillsProvider.loadSkills(SkillManagerViewModel.getDefaultDisabledSkills(model))
+        // PhoneAgent fork: without skills while their secrets can't be read; the next start retries.
+        unlessStorageFails {
+          agentTools.skillsProvider.loadSkills(SkillManagerViewModel.getDefaultDisabledSkills(model))
+        }
       }
       val mcpJob = launch { agentTools.mcpManagerViewModel.loadMcpServers() }
       skillsJob.join()
@@ -168,20 +196,12 @@ constructor(
 
       // Determine base system prompt based on whether MCP tools are enabled.
       val toolsPrompt = agentTools.mcpManagerViewModel.getToolsPrompt()
-      val baseSystemPrompt =
-        getEffectiveBaseSystemPrompt(initialSystemPrompt, toolsPrompt.isNotEmpty())
-
-      // TODO: inject prompt expander as a dependency.
       val finalSystemPrompt =
-        PromptExpander()
-          .formatSystemInstructions(
-            template = baseSystemPrompt,
-            substitutions =
-              mapOf(
-                "___SKILLS___" to formatSelectedSkills(skillsProvider.getAvailableSkills()),
-                "___TOOLS___" to toolsPrompt,
-              ),
-          )
+        formatAgentSystemInstructions(
+          baseSystemPrompt = initialSystemPrompt,
+          availableSkills = skillsProvider.getAvailableSkills(),
+          toolsPrompt = toolsPrompt,
+        )
 
       val config =
         AgentRuntimeConfig(
@@ -225,20 +245,26 @@ constructor(
 internal object AgentChatTaskModule {
   @Provides
   @Singleton
-  fun provideAgentTools(skillManager: SkillManager): AgentTools {
-    return AgentToolsImpl().apply { skillsProvider = skillManager }
+  fun provideConversationSkillsProvider(skillManager: SkillManager): ConversationSkillsProvider {
+    return ConversationSkillsProvider(baseProvider = skillManager)
+  }
+
+  @Provides
+  @Singleton
+  fun provideAgentTools(conversationSkillsProvider: ConversationSkillsProvider): AgentTools {
+    return AgentToolsImpl().apply { skillsProvider = conversationSkillsProvider }
   }
 
   @Provides
   @Singleton
   @AgentChatExecutor
   fun provideAgentChatExecutor(
-    skillManager: SkillManager,
+    conversationSkillsProvider: ConversationSkillsProvider,
     agentTools: AgentTools,
     llmSessionManager: LlmSessionManager,
   ): AgentRuntimeExecutor {
     return DefaultAgentRuntimeExecutor(
-      skillsProvider = skillManager,
+      skillsProvider = conversationSkillsProvider,
       toolsProvider = agentTools,
       toolDispatcher = RuntimeToolDispatcher(),
       llmSessionManager = llmSessionManager,
@@ -249,11 +275,11 @@ internal object AgentChatTaskModule {
   @IntoSet
   fun provideTask(
     @ApplicationContext context: Context,
-    skillManager: SkillManager,
+    conversationSkillsProvider: ConversationSkillsProvider,
     agentTools: AgentTools,
     @AgentChatExecutor executor: AgentRuntimeExecutor,
   ): CustomTask {
-    return AgentChatTask(context, skillManager, agentTools, executor)
+    return AgentChatTask(context, conversationSkillsProvider, agentTools, executor)
   }
 
   @Provides
@@ -268,8 +294,22 @@ internal object AgentChatTaskModule {
 
 // Check whether the system prompt is the default one.
 fun isDefaultSystemPrompt(prompt: String): Boolean {
-  return prompt == DEFAULT_SYSTEM_PROMPT_TRIMMED ||
-    prompt == DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY_TRIMMED
+  val trimmed = prompt.trim()
+  return trimmed == DEFAULT_SYSTEM_PROMPT_TRIMMED ||
+    trimmed == DEFAULT_SYSTEM_PROMPT_SKILLS_ONLY_TRIMMED
+}
+
+/**
+ * Resolves the effective system prompt for an AICore model in Agent Skills.
+ *
+ * Replaces null, blank, or LiteRT default tool-routing templates with `""` (matching AI Chat) so
+ * LiteRT instructions never leak into Gemini Nano.
+ */
+internal fun resolveAiCoreAgentSystemPrompt(prompt: String?): String {
+  if (prompt.isNullOrBlank() || isDefaultSystemPrompt(prompt)) {
+    return ""
+  }
+  return prompt
 }
 
 // Returns the effective default system prompt depending on whether MCP tools are enabled.
@@ -279,4 +319,30 @@ fun getEffectiveBaseSystemPrompt(currentPrompt: String, hasMcpTools: Boolean): S
   } else {
     currentPrompt
   }
+}
+
+/**
+ * Formats the effective Agent Skills system instruction by selecting the skills-only or
+ * skills-and-MCP template variant and expanding `___SKILLS___` and `___TOOLS___`.
+ */
+internal fun formatAgentSystemInstructions(
+  baseSystemPrompt: String,
+  availableSkills: List<Skill>,
+  toolsPrompt: String,
+): String {
+  val effectiveTemplate =
+    getEffectiveBaseSystemPrompt(
+      currentPrompt = baseSystemPrompt,
+      hasMcpTools = toolsPrompt.isNotEmpty(),
+    )
+  // TODO: inject prompt expander as a dependency.
+  return PromptExpander()
+    .formatSystemInstructions(
+      template = effectiveTemplate,
+      substitutions =
+        mapOf(
+          "___SKILLS___" to SkillPromptFormatter.formatAvailableSkills(availableSkills),
+          "___TOOLS___" to toolsPrompt,
+        ),
+    )
 }

@@ -44,6 +44,9 @@ object ToolCallPolicy {
 
   fun intentNeedsConfirmation(intent: String): Boolean = intent !in INTENTS_WITHOUT_CONFIRMATION
 
+  /** Out of this build (IntentHandler.scheduleNotification): it always fails, so nobody is asked. */
+  fun intentIsUnavailable(intent: String): Boolean = intent == "schedule_notification"
+
   /**
    * An intent may run only while an enabled skill's instructions name it, so turning a skill off
    * also turns off what it can do. Reading the clock needs no skill.

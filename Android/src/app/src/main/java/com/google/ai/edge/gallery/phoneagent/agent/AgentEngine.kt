@@ -32,6 +32,7 @@ import com.google.ai.edge.gallery.ui.llmchat.LlmModelInstance
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -52,7 +53,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /** How the engine of the current model was loaded, for the metrics report. */
@@ -110,6 +110,32 @@ object AgentEngine {
   private val lock = ReentrantLock()
   @Volatile private var loaded: Loaded? = null
 
+  /** The run's last step; [endRun] replaces its conversation. */
+  private class Turn(val instance: LlmModelInstance, val conversation: Conversation)
+
+  @Volatile private var lastTurn: Turn? = null
+
+  private fun guardOf(instance: LlmModelInstance): EngineGuard<Conversation> =
+    EngineGuard(
+      object : NativeEngine<Conversation> {
+        override val lock: Any = instance.conversationLock
+        override val isOpen: Boolean
+          get() = instance.engine.isInitialized()
+
+        override var conversation: Conversation?
+          get() = instance.conversation
+          set(value) {
+            instance.conversation = value
+          }
+
+        override fun cancel(conversation: Conversation) = conversation.cancelProcess()
+
+        override fun close(conversation: Conversation) = conversation.close()
+
+        override fun closeEngine() = instance.engine.close()
+      }
+    )
+
   private fun keyOf(path: String, accelerator: Accelerator, maxTokens: Int, name: String) =
     "$name|$path|${accelerator.label}|$maxTokens"
 
@@ -143,7 +169,8 @@ object AgentEngine {
       maxOf(model.getIntConfigValue(key = ConfigKeys.MAX_TOKENS, defaultValue = DEFAULT_MAX_TOKEN), MIN_CONTEXT_TOKENS)
     val key = keyOf(path, accelerator, maxTokens, model.name)
     val current = loaded
-    if (current != null && current.key == key) {
+    // Another task's clean-up may have closed the engine (Prompt Lab closes every model it lists).
+    if (current != null && current.key == key && current.instance.engine.isInitialized()) {
       // The same model is loaded: hand it over instead of loading a second engine.
       if (current.owner !== model) {
         val previous = current.owner
@@ -154,8 +181,12 @@ object AgentEngine {
       onDone("")
       return
     }
-    // Another model or accelerator: close the old engine before loading the new one.
-    if (current != null) closeLocked(current)
+    // Another model or accelerator, or an engine another task closed: close the old engine before
+    // loading the new one. A run that still uses it ends here.
+    if (current != null) {
+      AgentRunner.stop("Stopped: another model was opened in Phone Agent.")
+      closeLocked(current)
+    }
     if (model.instance != null) {
       // Loaded by another task's helper; use it as it is.
       onDone("")
@@ -249,24 +280,29 @@ object AgentEngine {
     withContext(Dispatchers.IO) {
       val instance = model.instance as? LlmModelInstance ?: throw AgentError("the model is not loaded.")
       val start = SystemClock.elapsedRealtime()
-      runCatching { instance.conversation.close() }
+      val engine = guardOf(instance)
+      // A chat on the same engine may still be in a turn, even waiting in a tool: end it first, or
+      // closing its conversation waits for all of it.
+      instance.runningTurn?.stopAndWait()
       val conversation =
-        instance.engine.createConversation(
-          ConversationConfig(
-            systemInstruction = Contents.of(systemPrompt),
-            tools = if (finishOnly) finishOnlyProviders else toolProviders,
-            samplerConfig = sampler(model.currentAccelerator ?: Accelerator.GPU),
-            automaticToolCalling = false,
-            maxOutputToken = if (thinking) MAX_OUTPUT_TOKENS_THINKING else MAX_OUTPUT_TOKENS,
+        engine.replace {
+          instance.engine.createConversation(
+            ConversationConfig(
+              systemInstruction = Contents.of(systemPrompt),
+              tools = if (finishOnly) finishOnlyProviders else toolProviders,
+              samplerConfig = sampler(model.currentAccelerator ?: Accelerator.GPU),
+              automaticToolCalling = false,
+              maxOutputToken = if (thinking) MAX_OUTPUT_TOKENS_THINKING else MAX_OUTPUT_TOKENS,
+            )
           )
-        )
-      instance.conversation = conversation
-      suspendCancellableCoroutine { cont ->
+        }
+      lastTurn = Turn(instance, conversation)
+      engine.reply<ModelReply>(conversation) { cont ->
         val calls = mutableListOf<Pair<String, Map<String, Any?>>>()
         val text = StringBuilder()
-        cont.invokeOnCancellation { runCatching { conversation.cancelProcess() } }
         conversation.sendMessageAsync(
           prompt,
+          // Runs on the engine's callback thread, which a close waits for: never take a lock here.
           object : MessageCallback {
             override fun onMessage(message: Message) {
               for (call in message.toolCalls) calls += call.name to call.arguments
@@ -279,8 +315,11 @@ object AgentEngine {
 
             override fun onError(throwable: Throwable) {
               if (!cont.isActive) return
-              if (throwable is CancellationException) cont.cancel(throwable)
-              else cont.resumeWithException(AgentError("the model failed (${throwable.javaClass.simpleName})."))
+              // Stop and timeouts end the coroutine themselves; any other cancel came from a close.
+              val message =
+                if (throwable is CancellationException) EngineGuard.TAKEN
+                else "the model failed (${throwable.javaClass.simpleName})."
+              cont.resumeWithException(AgentError(message))
             }
           },
           mapOf("enable_thinking" to thinking),
@@ -294,13 +333,14 @@ object AgentEngine {
    */
   suspend fun endRun(model: Model) =
     withContext(Dispatchers.IO) {
-      val instance = model.instance as? LlmModelInstance ?: return@withContext
-      runCatching { instance.conversation.close() }
+      val turn = lastTurn ?: return@withContext
+      lastTurn = null
       runCatching {
-        instance.conversation =
-          instance.engine.createConversation(
+        guardOf(turn.instance).replaceIfCurrent(turn.conversation) {
+          turn.instance.engine.createConversation(
             ConversationConfig(samplerConfig = sampler(model.currentAccelerator ?: Accelerator.GPU))
           )
+        }
       }
     }
 
@@ -355,9 +395,8 @@ object AgentEngine {
 
   private fun closeLocked(current: Loaded) {
     loaded = null
-    runCatching { current.instance.conversation.cancelProcess() }
-    runCatching { current.instance.conversation.close() }
-    runCatching { current.instance.engine.close() }
+    current.instance.runningTurn?.stopAndWait() // a chat's, on the same engine
+    guardOf(current.instance).close()
     if (current.owner.instance === current.instance) current.owner.resetInitialization()
     enginesFlow.value = 0
   }
