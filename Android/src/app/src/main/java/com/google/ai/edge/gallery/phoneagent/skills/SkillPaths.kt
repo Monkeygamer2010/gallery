@@ -29,6 +29,7 @@ object SkillPaths {
   /** The only part of the APK's assets that skill pages may load. */
   private const val BUILT_IN_SKILLS_PREFIX = "/assets/skills/"
 
+  private val UNESCAPED_IN_PATHS = Regex("[\\[\\]|^]")
   private const val MAX_PATH_LENGTH = 256
   private val SEGMENT = Regex("[A-Za-z0-9_][A-Za-z0-9._-]*")
 
@@ -72,8 +73,10 @@ object SkillPaths {
    * address that can't be read is never local.
    */
   fun requestKind(url: String, allowNetwork: Boolean): RequestKind {
-    // The query isn't needed, and may hold characters java.net.URI refuses ("{", "|").
-    val uri = runCatching { URI(url.substringBefore('#').substringBefore('?')) }.getOrNull()
+    // The query isn't needed, and may hold characters java.net.URI refuses ("{", "|"). In a file
+    // name the web view leaves a few of them as they are.
+    val address = url.substringBefore('#').substringBefore('?')
+    val uri = runCatching { URI(UNESCAPED_IN_PATHS.replace(address) { "%%%02X".format(it.value[0].code) }) }.getOrNull()
     val host = uri?.host?.lowercase()
     if (host == LOCAL_HOST || host?.endsWith(".$LOCAL_HOST") == true) {
       val path = uri.path.orEmpty()

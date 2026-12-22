@@ -220,7 +220,8 @@ open class BaseGalleryWebViewClient(private val context: Context) : WebViewClien
           else url.buildUpon().authority(LOCAL_URL_HOST).build()
         builtInAssetsLoader.shouldInterceptRequest(normalizedUrl) ?: createNotFoundResponse()
       } else {
-        Log.w(TAG, "Blocked WebView access to non-allowlisted built-in path: $rawPath")
+        // PhoneAgent fork: a page chooses the path, so it isn't logged, here and below.
+        Log.w(TAG, "Blocked WebView access to non-allowlisted built-in path")
         createNotFoundResponse()
       }
     }
@@ -229,7 +230,7 @@ open class BaseGalleryWebViewClient(private val context: Context) : WebViewClien
     if (host != null && host.endsWith(IMPORTED_SKILLS_HOST_SUFFIX)) {
       val rawPath = url.path ?: return createNotFoundResponse()
       if (!rawPath.startsWith(SKILLS_PATH_PREFIX)) {
-        Log.w(TAG, "Blocked WebView access to invalid imported skill path: $rawPath")
+        Log.w(TAG, "Blocked WebView access to invalid imported skill path")
         return createNotFoundResponse()
       }
       val relativePath = rawPath.removePrefix(SKILLS_PATH_PREFIX)
@@ -249,10 +250,7 @@ open class BaseGalleryWebViewClient(private val context: Context) : WebViewClien
     }
 
     if (WebViewUrlPolicy.isLocalAppAssetDomain(url)) {
-      Log.w(
-        TAG,
-        "Blocked WebView access to untrusted local asset URL (scheme=${url.scheme}, host=${url.host}, path=${url.path})",
-      )
+      Log.w(TAG, "Blocked WebView access to untrusted local asset URL")
       return createNotFoundResponse()
     }
 

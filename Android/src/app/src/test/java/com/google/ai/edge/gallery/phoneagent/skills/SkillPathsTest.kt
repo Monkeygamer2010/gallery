@@ -154,4 +154,16 @@ class SkillPathsTest {
       assertFalse(url, SkillPaths.isExternalUrl(url))
     }
   }
+
+  /** A web view leaves these characters in a path as they are; they are fine in a file name. */
+  @Test
+  fun aSkillsOwnFilesMayHaveBracketsBarsAndCaretsInTheirNames() {
+    val host = getImportedSkillHost("mine")
+    for (name in listOf("photo[1].png", "a|b.js", "x^2.html")) {
+      assertEquals(name, SkillPaths.RequestKind.LOCAL, SkillPaths.requestKind("https://$host/skills/mine/assets/$name", false))
+      assertEquals(name, SkillPaths.RequestKind.LOCAL_NOT_SERVED, SkillPaths.requestKind("https://$host/skills/mine/../$name", true))
+      assertEquals(name, SkillPaths.RequestKind.REFUSED, SkillPaths.requestKind("https://example.com/$name", false))
+      assertEquals(name, SkillPaths.RequestKind.REFUSED, SkillPaths.requestKind("https://$name/skills/mine/x", false))
+    }
+  }
 }

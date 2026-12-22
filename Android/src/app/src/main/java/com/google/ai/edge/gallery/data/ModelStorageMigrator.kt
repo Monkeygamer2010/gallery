@@ -20,6 +20,7 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.google.ai.edge.gallery.common.getModelStorageDir
+import com.google.ai.edge.gallery.phoneagent.downloads.legacyModelsDir
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -61,7 +62,11 @@ internal constructor(
     modelsDir: File = getModelStorageDir(context),
   ) : this(
     modelsDir = modelsDir,
-    legacyDirProvider = { context.getExternalFilesDir(null) },
+    // PhoneAgent fork: only when internal storage was chosen on purpose, not as a stand-in for
+    // external storage that wasn't ready yet.
+    legacyDirProvider = {
+      legacyModelsDir(external = context.getExternalFilesDir(null), chosenNow = getModelStorageDir(context))
+    },
     ioDispatcherProvider = ioDispatcherProvider,
   )
 
