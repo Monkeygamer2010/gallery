@@ -113,6 +113,7 @@ import com.google.ai.edge.gallery.data.AgentSkillsURLs
 import com.google.ai.edge.gallery.phoneagent.skills.SkillNetworkSwitch
 import com.google.ai.edge.gallery.data.MAX_RECOMMENDED_SKILL_COUNT
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.skills.ConversationSkillsProvider
 import com.google.ai.edge.gallery.skills.SkillSessionSelection
@@ -827,22 +828,30 @@ fun SkillManagerBottomSheet(
   if (showSecretEditorDialog) {
     val skillState = uiState.skills.getOrNull(skillToEditIndex)
     skillState?.let {
-      var curSecret by remember {
-        mutableStateOf(
+      // PhoneAgent fork: no editor while the saved secret can't be read, or Done would replace it.
+      val savedSecret = remember {
+        unlessStorageFails {
           skillManagerViewModel.skillManager.dataStoreRepository.readSecret(it.skill.secretKey())
             ?: ""
-        )
+        }
       }
+      if (savedSecret == null) {
+        LaunchedEffect(Unit) { showSecretEditorDialog = false }
+        return@let
+      }
+      var curSecret by remember { mutableStateOf(savedSecret) }
       SecretEditorDialog(
         title = stringResource(R.string.edit_secret),
         fieldLabel = skillState.skill.requireSecretDescription,
         value = curSecret,
         onValueChange = { curSecret = it },
         onDone = {
-          skillManagerViewModel.skillManager.dataStoreRepository.saveSecret(
-            key = it.skill.secretKey(),
-            value = curSecret,
-          )
+          unlessStorageFails { // PhoneAgent fork
+            skillManagerViewModel.skillManager.dataStoreRepository.saveSecret(
+              key = it.skill.secretKey(),
+              value = curSecret,
+            )
+          }
           showSecretEditorDialog = false
         },
         onDismiss = { showSecretEditorDialog = false },

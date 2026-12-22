@@ -17,10 +17,13 @@
 package com.google.ai.edge.gallery.data
 
 import androidx.datastore.core.DataStore
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.UserData
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 /** Repository for managing custom system prompts per task. */
@@ -38,8 +41,11 @@ constructor(private val userDataDataStore: DataStore<UserData>) {
    * @param newPrompt The new custom system prompt string.
    */
   suspend fun updateSystemPrompt(taskId: String, newPrompt: String) {
-    userDataDataStore.updateData { userData ->
-      userData.toBuilder().putSecrets(getKey(taskId), newPrompt).build()
+    // PhoneAgent fork: a prompt that can't be saved still applies to the open chat.
+    unlessStorageFails {
+      userDataDataStore.updateData { userData ->
+        userData.toBuilder().putSecrets(getKey(taskId), newPrompt).build()
+      }
     }
   }
 
@@ -57,7 +63,10 @@ constructor(private val userDataDataStore: DataStore<UserData>) {
    * @return A Flow emitting the custom system prompt string or null.
    */
   open fun getCustomSystemPrompt(taskId: String): Flow<String?> {
-    return userDataDataStore.data.map { it.secretsMap[getKey(taskId)] }
+    return userDataDataStore.data
+      // PhoneAgent fork: the default prompt while the saved one can't be read.
+      .catch { if (it is IOException) emit(UserData.getDefaultInstance()) else throw it }
+      .map { it.secretsMap[getKey(taskId)] }
   }
 
   /**

@@ -27,6 +27,7 @@ import com.google.ai.edge.gallery.GalleryEvent
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.mcp.McpServerState
 import com.google.ai.edge.gallery.mcp.McpServersProvider
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.McpAuth
 import com.google.ai.edge.gallery.proto.McpServer
 import com.google.ai.edge.gallery.proto.McpServers
@@ -284,7 +285,8 @@ constructor(
     viewModelScope.launch(Dispatchers.IO) {
       // PhoneAgent fork: close its connection and forget its stored auth header.
       closeClients(_uiState.value.mcpServers.filter { it.mcpServer.url == url }.mapNotNull { it.client })
-      userDataDataStore.updateData { it.toBuilder().removeMcpAuths(url).build() }
+      unlessStorageFails { userDataDataStore.updateData { it.toBuilder().removeMcpAuths(url).build() } }
+        ?: return@launch // the server stays listed with its login
       mcpServersDataStore.updateData { currentServers ->
         val filtered = currentServers.mcpServerList.filter { it.url != url }
         McpServers.newBuilder().addAllMcpServer(filtered).build()

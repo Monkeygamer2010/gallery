@@ -30,8 +30,10 @@ import com.google.ai.edge.gallery.data.AllowedSkill
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.SkillAllowlist
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.phoneagent.skills.SkillNameCollisions
 import com.google.ai.edge.gallery.phoneagent.skills.SkillNetworkPolicy
 import com.google.ai.edge.gallery.phoneagent.skills.SkillPaths
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.proto.copy
 import com.google.ai.edge.gallery.proto.skill
@@ -159,10 +161,35 @@ internal constructor(
           // 4. Reconcile persisted skills, copy eligible legacy secrets to per-install keys, then
           // persist the reconciled skills BEFORE deleting old legacy secret keys so a crash between
           // DataStore writes cannot strand a user's saved secret.
-          val reconciled = reconcilePersistedSkills(builtInSkills, dataStoreCustomSkills)
+          // PhoneAgent fork: a custom skill whose name is taken stays, under a free name, switched off
+          // and without network, so step 6 has no skill to delete.
+          val resolved =
+            SkillNameCollisions.resolve(
+              builtInSkills = builtInSkills,
+              storedBuiltInNames = builtInSelectionMap.keys,
+              storedCustomSkills = dataStoreCustomSkills,
+              newInstallId = { UUID.randomUUID().toString() },
+            )
+          for (renamed in resolved.renamed) {
+            if (renamed.ownsLegacySecret) {
+              copyLegacySecretToInstallKey(renamed.skill, legacyName = renamed.original.name)
+            }
+            SkillNetworkPolicy(context).forget(renamed.original)
+          }
+          val reconciled =
+            reconcilePersistedSkills(
+              builtInSkills,
+              resolved.customSkills,
+              renamedFrom = resolved.renamed.mapTo(mutableSetOf()) { it.original.name },
+            )
 
           // 5. Update the DataStore with the combined list of skills.
           dataStoreRepository.setSkills(reconciled.finalSkills)
+
+          // PhoneAgent fork: only once the new names are saved.
+          for (renamed in resolved.renamed) {
+            dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(renamed.original.name))
+          }
 
           // 6. Clean up legacy secret keys and orphaned directories after skills are persisted.
           for (legacyKey in reconciled.legacySecretKeysToDelete) {
@@ -663,9 +690,11 @@ internal constructor(
 
           // Delete the per-install secret; only clear the legacy raw-name secret if no replacement
           // with the same name is currently installed.
-          dataStoreRepository.deleteSecret(skill.secretKey())
-          if (!nameReinstalled) {
-            dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skill.name))
+          unlessStorageFails { // PhoneAgent fork: the skill goes even if its secret can't be reached
+            dataStoreRepository.deleteSecret(skill.secretKey())
+            if (!nameReinstalled) {
+              dataStoreRepository.deleteSecret(SkillIdentity.legacySecretKey(skill.name))
+            }
           }
 
           // Remove the deleted record from DataStore. If a replacement with the same name was
@@ -729,7 +758,7 @@ internal constructor(
         val liveSkills = _skills.value
         for (skill in skillsToDelete) {
           deleteSkillDirectoryIfUnused(skill.importDirName, liveSkills)
-          deleteSkillSecrets(skill)
+          unlessStorageFails { deleteSkillSecrets(skill) } // PhoneAgent fork
         }
 
         // Delete skills from data store.
@@ -922,6 +951,7 @@ internal constructor(
   private fun reconcilePersistedSkills(
     builtInSkills: List<Skill>,
     dataStoreCustomSkills: List<Skill>,
+    renamedFrom: Set<String> = emptySet(), // PhoneAgent fork: names custom skills had to give up
   ): ReconciledSkillsResult {
     val builtInCanonicalIds = builtInSkills.mapTo(mutableSetOf()) { it.canonicalId() }
     val collidedBuiltInCanonicalIds = mutableSetOf<String>()
@@ -947,7 +977,10 @@ internal constructor(
 
     for (builtInSkill in builtInSkills) {
       val legacyKey = SkillIdentity.legacySecretKey(builtInSkill.name)
-      if (builtInSkill.canonicalId() in collidedBuiltInCanonicalIds) {
+      if (
+        builtInSkill.canonicalId() in collidedBuiltInCanonicalIds ||
+          builtInSkill.name in renamedFrom // PhoneAgent fork: that secret is the custom skill's
+      ) {
         legacySecretKeysToDelete.add(legacyKey)
       } else if (copyLegacySecretToInstallKey(builtInSkill)) {
         legacySecretKeysToDelete.add(legacyKey)
@@ -991,8 +1024,9 @@ internal constructor(
     )
   }
 
-  private fun copyLegacySecretToInstallKey(skill: Skill): Boolean {
-    val legacyKey = SkillIdentity.legacySecretKey(skill.name)
+  // PhoneAgent fork: [legacyName], for a skill that got a new name.
+  private fun copyLegacySecretToInstallKey(skill: Skill, legacyName: String = skill.name): Boolean {
+    val legacyKey = SkillIdentity.legacySecretKey(legacyName)
     val legacySecret = dataStoreRepository.readSecret(legacyKey)
     if (legacySecret.isNullOrEmpty()) return false
     val newKey = skill.secretKey()

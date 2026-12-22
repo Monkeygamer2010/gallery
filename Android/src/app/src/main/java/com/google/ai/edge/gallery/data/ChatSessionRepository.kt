@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.data
 
 import androidx.datastore.core.DataStore
+import com.google.ai.edge.gallery.phoneagent.storage.retryStoredData
 import com.google.ai.edge.gallery.proto.ChatSessionProto
 import com.google.ai.edge.gallery.proto.UserData
 import javax.inject.Inject
@@ -24,6 +25,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 
 /** Repository for persisting and managing chat sessions and message histories. */
 interface ChatSessionRepository {
@@ -50,9 +52,9 @@ open class DefaultChatSessionRepository
 constructor(private val userDataDataStore: DataStore<UserData>) : ChatSessionRepository {
 
   override val chatSessions: Flow<List<ChatSessionProto>> =
-    userDataDataStore.data.map { userData ->
-      userData.chatSessionsList.sortedByDescending { it.timestampMs }
-    }
+    userDataDataStore.data
+      .retryWhen { cause, attempt -> retryStoredData(cause, attempt) } // PhoneAgent fork
+      .map { userData -> userData.chatSessionsList.sortedByDescending { it.timestampMs } }
 
   override suspend fun getAllChatSessions(): List<ChatSessionProto> {
     return userDataDataStore.data.first().chatSessionsList

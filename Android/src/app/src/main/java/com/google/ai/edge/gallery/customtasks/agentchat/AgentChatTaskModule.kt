@@ -34,6 +34,7 @@ import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.McpServers
 import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.skills.ConversationSkillsProvider
@@ -184,7 +185,10 @@ constructor(
     val initialSystemPrompt = systemInstruction?.toString() ?: task.defaultSystemPrompt
     coroutineScope.launch(Dispatchers.Default) {
       val skillsJob = launch {
-        agentTools.skillsProvider.loadSkills(SkillManagerViewModel.getDefaultDisabledSkills(model))
+        // PhoneAgent fork: without skills while their secrets can't be read; the next start retries.
+        unlessStorageFails {
+          agentTools.skillsProvider.loadSkills(SkillManagerViewModel.getDefaultDisabledSkills(model))
+        }
       }
       val mcpJob = launch { agentTools.mcpManagerViewModel.loadMcpServers() }
       skillsJob.join()

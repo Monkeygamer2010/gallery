@@ -35,6 +35,7 @@ import com.google.ai.edge.gallery.data.Config
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.ChatSessionProto
 import com.google.ai.edge.gallery.tools.ProgressPanelStatus
 import com.google.ai.edge.gallery.tools.ToolProgressEvent
@@ -1083,11 +1084,15 @@ abstract class ChatViewModel(
    * @param sessionId The ID of the session to delete.
    */
   fun deleteSession(sessionId: String) {
-    viewModelScope.launch(Dispatchers.IO) { llmSessionManager.deleteSession(sessionId) }
+    viewModelScope.launch(Dispatchers.IO) {
+      unlessStorageFails { llmSessionManager.deleteSession(sessionId) } // PhoneAgent fork
+    }
   }
 
   /** Clears all saved chat sessions from persistent storage. */
   fun clearAllSessions() {
-    viewModelScope.launch(Dispatchers.IO) { llmSessionManager.clearAllSessions() }
+    viewModelScope.launch(Dispatchers.IO) {
+      unlessStorageFails { llmSessionManager.clearAllSessions() } // PhoneAgent fork
+    }
   }
 }

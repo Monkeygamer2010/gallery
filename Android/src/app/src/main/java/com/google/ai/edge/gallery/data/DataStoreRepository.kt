@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.data
 
 import androidx.datastore.core.DataStore
+import com.google.ai.edge.gallery.phoneagent.storage.unlessStorageFails
 import com.google.ai.edge.gallery.proto.AccessTokenData
 import com.google.ai.edge.gallery.proto.AsrSettingsProto
 import com.google.ai.edge.gallery.proto.BenchmarkResult
@@ -267,6 +268,7 @@ class DefaultDataStoreRepository(
         settings.toBuilder().setAccessTokenData(AccessTokenData.getDefaultInstance()).build()
       }
 
+      unlessStorageFails { // PhoneAgent fork
       userDataDataStore.updateData { userData ->
         userData
           .toBuilder()
@@ -279,22 +281,24 @@ class DefaultDataStoreRepository(
           )
           .build()
       }
+      }
     }
   }
 
   override fun clearAccessTokenData() {
     runBlocking {
       dataStore.updateData { settings -> settings.toBuilder().clearAccessTokenData().build() }
-      userDataDataStore.updateData { userData ->
-        userData.toBuilder().clearAccessTokenData().build()
+      unlessStorageFails { // PhoneAgent fork
+        userDataDataStore.updateData { userData -> userData.toBuilder().clearAccessTokenData().build() }
       }
     }
   }
 
   override fun readAccessTokenData(): AccessTokenData? {
     return runBlocking {
-      val userData = userDataDataStore.data.first()
-      userData.accessTokenData
+      // PhoneAgent fork: no token while it can't be read, instead of a crash.
+      val userData = unlessStorageFails { userDataDataStore.data.first() }
+      userData?.accessTokenData
     }
   }
 

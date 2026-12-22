@@ -20,7 +20,6 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
-import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStoreFile
 import com.google.ai.edge.gallery.AppLifecycleProvider
 import com.google.ai.edge.gallery.BenchmarkResultsSerializer
@@ -42,6 +41,8 @@ import com.google.ai.edge.gallery.data.ModelDownloader
 import com.google.ai.edge.gallery.data.NetworkStateProvider
 import com.google.ai.edge.gallery.data.RuntimeType
 import com.google.ai.edge.gallery.data.RuntimeTypeKey
+import com.google.ai.edge.gallery.phoneagent.storage.StorageNotice
+import com.google.ai.edge.gallery.phoneagent.storage.safeUserDataStore
 import com.google.ai.edge.gallery.proto.BenchmarkResults
 import com.google.ai.edge.gallery.proto.CutoutCollection
 import com.google.ai.edge.gallery.proto.Settings
@@ -128,10 +129,10 @@ internal object AppModule {
     @ApplicationContext context: Context,
     userDataSerializer: Serializer<UserData>,
   ): DataStore<UserData> {
-    return DataStoreFactory.create(
-      serializer = userDataSerializer,
-      corruptionHandler = ReplaceFileCorruptionHandler { UserData.getDefaultInstance() },
-      produceFile = { context.dataStoreFile("user_data.pb") },
+    // PhoneAgent fork: same file and format, but a keystore error never empties it.
+    return safeUserDataStore(
+      file = context.dataStoreFile("user_data.pb"),
+      onTrouble = StorageNotice(context)::show,
     )
   }
 
