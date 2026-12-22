@@ -1,8 +1,10 @@
 # PhoneAgent fork: builds the "ci" APK on every push to the working branches and publishes it to a
 # rolling pre-release, replaced on each run: "phoneagent-ci" for the main build branch (MAIN_BRANCH
-# below) only, "phoneagent-ci-sync" for every other branch (upstream syncs), so a branch build never
-# replaces the main APK. Both are signed with the owner's key from the repository secrets, in one
-# step that alone sees them; an APK signed with anything else is never published.
+# below) only, "phoneagent-ci-next" for the current sync pass (NEXT_BRANCH) only, and
+# "phoneagent-ci-sync" for every other branch, so a branch build never replaces the main APK and
+# this pass never replaces the 1.0.23 sync APK. All are signed with the owner's key from the
+# repository secrets, in one step that alone sees them; an APK signed with anything else is never
+# published.
 name: Build PhoneAgent APK
 
 on:
@@ -24,6 +26,9 @@ permissions:
 env:
   # The branch whose builds are the owner's main APK (pre-release "phoneagent-ci").
   MAIN_BRANCH: claude/phone-agent-ik31nz
+  # The sync pass that publishes to "phoneagent-ci-next" while "phoneagent-ci-sync" keeps the
+  # 1.0.23 sync APK the owner is testing.
+  NEXT_BRANCH: upstream-sync-1.0.25
   # SHA-256 of the owner's signing certificate (public; docs/DECISIONS.md, "Signing"). The publish
   # job refuses an APK signed with any other certificate. Change it only when the key changes.
   RELEASE_CERT_SHA256: "9A:A9:A0:CF:36:8E:49:CA:81:24:10:DE:5C:EC:F1:31:2D:9E:78:C2:12:E8:45:DE:D9:4C:7D:EB:5A:5E:D5:57"
@@ -37,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
-      # "main" or "sync". Not the tag itself: GitHub drops a job output that contains a secret's
+      # "main", "next" or "sync". Not the tag itself: GitHub drops a job output that contains a secret's
       # value, and the key alias is a word in the tag names.
       channel: ${{ steps.release.outputs.channel }}
       # "release" when the APK was signed with the key from the secrets, else "throwaway".
@@ -54,7 +59,11 @@ jobs:
       - name: Pick the pre-release
         id: release
         run: |
-          if [ "$GITHUB_REF" = "refs/heads/$MAIN_BRANCH" ]; then channel=main; else channel=sync; fi
+          case "$GITHUB_REF" in
+            "refs/heads/$MAIN_BRANCH") channel=main ;;
+            "refs/heads/$NEXT_BRANCH") channel=next ;;
+            *) channel=sync ;;
+          esac
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "Publishes to the $channel pre-release."
 
@@ -235,6 +244,7 @@ jobs:
         run: |
           case "$CHANNEL" in
             main) TAG=phoneagent-ci ;;
+            next) TAG=phoneagent-ci-next ;;
             sync) TAG=phoneagent-ci-sync ;;
             *) echo "::error::unexpected channel '$CHANNEL'"; exit 1 ;;
           esac
@@ -243,7 +253,7 @@ jobs:
           SHA-256: $(cut -d' ' -f1 apk/PhoneAgent-ci.apk.sha256)
           Signing certificate SHA-256: ${CERT}"
           title="PhoneAgent CI build (${GITHUB_SHA::7})"
-          if [ "$TAG" = phoneagent-ci-sync ]; then
+          if [ "$TAG" != phoneagent-ci ]; then
             notes="Branch build, not the main build (that is the phoneagent-ci pre-release).
           $notes"
             title="PhoneAgent branch build ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
