@@ -158,7 +158,8 @@ fun ModelNameAndStatus(
       )
     }
 
-    // Model name and optional ASR/TTS modality badge.
+    // Model name and optional ASR/TTS modality badge. The badge lines up with the name's first
+    // line, also when the name wraps onto more lines.
     Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -166,16 +167,19 @@ fun ModelNameAndStatus(
     ) {
       Text(
         model.displayName.ifEmpty { model.name },
-        maxLines = 1,
-        overflow = TextOverflow.MiddleEllipsis,
+        // Collapsed cards wrap long model names onto a second line instead of cutting out their
+        // middle.
+        maxLines = if (isExpanded) Int.MAX_VALUE else 2,
+        overflow = if (isExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
         style = MaterialTheme.typography.titleMedium,
-        modifier = Modifier.weight(1f, fill = false),
+        modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
       )
       when (model.modelType) {
         ModelType.ASR -> {
           Box(
             modifier =
-              Modifier.background(
+              Modifier.alignByBaseline()
+                .background(
                   color = MaterialTheme.colorScheme.secondaryContainer,
                   shape = RoundedCornerShape(6.dp),
                 )
@@ -191,7 +195,8 @@ fun ModelNameAndStatus(
         ModelType.TTS -> {
           Box(
             modifier =
-              Modifier.background(
+              Modifier.alignByBaseline()
+                .background(
                   color = MaterialTheme.colorScheme.tertiaryContainer,
                   shape = RoundedCornerShape(6.dp),
                 )
@@ -311,15 +316,22 @@ fun ModelStatusDetails(
           }
           // For in-progress model, show {receivedSize} / {totalSize} - {rate} - {remainingTime}
           inProgress || isPartiallyDownloaded -> {
-            if (!model.downloadsViaRepository && downloadStatus.totalBytes == 0L) {
+            val totalSize =
+              downloadStatus.totalBytes.takeIf { it > 0L } ?: model.downloadInfo.totalBytes
+            if (
+              (!model.downloadsViaRepository && downloadStatus.totalBytes <= 0L) ||
+                (totalSize <= 0L && downloadStatus.receivedBytes <= 0L)
+            ) {
               sizeLabel = stringResource(R.string.cd_downloading_icon)
             } else {
-              var totalSize = downloadStatus.totalBytes
-              if (totalSize == 0L) {
-                totalSize = model.downloadInfo.totalBytes
-              }
+              val receivedLabel =
+                downloadStatus.receivedBytes.humanReadableSize(extraDecimalForGbAndAbove = true)
               sizeLabel =
-                "${downloadStatus.receivedBytes.humanReadableSize(extraDecimalForGbAndAbove = true)} of ${totalSize.humanReadableSize()}"
+                if (totalSize > 0L) {
+                  "$receivedLabel of ${totalSize.humanReadableSize()}"
+                } else {
+                  stringResource(R.string.model_download_unknown_total_status, receivedLabel)
+                }
               if (downloadStatus.bytesPerSecond > 0) {
                 sizeLabel = "$sizeLabel · ${downloadStatus.bytesPerSecond.humanReadableSize()} / s"
                 // if (downloadStatus.remainingMs >= 0) {
@@ -372,6 +384,17 @@ fun pausedDownloadStatusLabel(model: Model, downloadStatus: ModelDownloadStatus)
   val totalBytes = downloadStatus.totalBytes.takeIf { it > 0L } ?: model.downloadInfo.totalBytes
   val receivedSize =
     downloadStatus.receivedBytes.humanReadableSize(extraDecimalForGbAndAbove = true)
+  if (totalBytes <= 0L) {
+    return if (downloadStatus.errorMessage.isEmpty()) {
+      stringResource(R.string.model_download_unknown_total_status, receivedSize)
+    } else {
+      stringResource(
+        R.string.model_download_paused_unknown_total_status_with_reason,
+        receivedSize,
+        downloadStatus.errorMessage,
+      )
+    }
+  }
   val totalSize = totalBytes.humanReadableSize()
   return if (downloadStatus.errorMessage.isEmpty()) {
     stringResource(R.string.model_download_paused_status, receivedSize, totalSize)

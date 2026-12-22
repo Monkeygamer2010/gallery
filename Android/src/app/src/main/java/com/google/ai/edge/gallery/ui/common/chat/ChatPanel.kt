@@ -25,13 +25,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ScrollState
@@ -69,7 +68,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -91,6 +89,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -101,23 +100,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.dimensionResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.ui.common.AudioAnimation
 import com.google.ai.edge.gallery.ui.common.ErrorDialog
 import com.google.ai.edge.gallery.ui.common.FloatingBanner
-import com.google.ai.edge.gallery.ui.common.RotationalLoader
 import com.google.ai.edge.gallery.ui.common.ScrollToBottomButton
 import com.google.ai.edge.gallery.ui.common.asr.rememberChatAsrDictationViewModel
 import com.google.ai.edge.gallery.ui.common.tts.ChatTtsControlBanner
@@ -172,6 +169,7 @@ fun ChatPanel(
   emptyStateComposable: @Composable (Model) -> Unit = {},
   onNewChatClicked: () -> Unit = {},
   ttsController: TtsPlaybackController? = null,
+  availableSkills: List<Skill> = emptyList(),
 ) {
   val uiState by viewModel.uiState.collectAsState()
   val messages = uiState.messagesByModel[selectedModel.name] ?: listOf()
@@ -451,10 +449,53 @@ fun ChatPanel(
       Modifier
     }
 
+  val isShowingEmptyState =
+    messages.isEmpty() && pickedImagesCount == 0 && pickedAudioClipsCount == 0
+  val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+  val emptyStateGradientProgress by
+    animateFloatAsState(
+      targetValue = if (isShowingEmptyState && !showAudioRecorder) 1f else 0f,
+      animationSpec = tween(durationMillis = 300),
+      label = "emptyStateGradientProgress",
+    )
+  val slashSkillOverlayState = rememberSlashSkillOverlayState()
+  val recognizedSkillNames =
+    remember(availableSkills) { availableSkills.mapTo(mutableSetOf()) { it.name } }
   Box(
-    modifier = Modifier.fillMaxSize().then(dismissPromptModifier),
+    modifier =
+      Modifier.fillMaxSize()
+        .then(dismissPromptModifier)
+        .slashSkillOverlayContainer(slashSkillOverlayState),
     contentAlignment = Alignment.BottomCenter,
   ) {
+    if (emptyStateGradientProgress > 0f) {
+      val colorStops =
+        if (isDarkTheme) {
+          arrayOf(
+            0.5f to Color.Transparent,
+            0.75f to
+              MaterialTheme.colorScheme.primary.copy(alpha = 0.25f * emptyStateGradientProgress),
+            1.0f to
+              MaterialTheme.colorScheme.inversePrimary.copy(
+                alpha = 0.55f * emptyStateGradientProgress
+              ),
+          )
+        } else {
+          arrayOf(
+            0.5f to Color.Transparent,
+            1.0f to
+              MaterialTheme.colorScheme.inversePrimary.copy(
+                alpha = 0.50f * emptyStateGradientProgress
+              ),
+          )
+        }
+      Box(
+        modifier =
+          Modifier.fillMaxSize()
+            .imePadding()
+            .background(Brush.verticalGradient(colorStops = colorStops))
+      )
+    }
     // Audio record animation.
     AnimatedVisibility(
       showAudioRecorder,
@@ -676,6 +717,7 @@ fun ChatPanel(
                             },
                           onCopyClicked = copyToClipboard,
                           ttsController = ttsController,
+                          recognizedSkillNames = recognizedSkillNames,
                         )
 
                       // Image
@@ -785,52 +827,31 @@ fun ChatPanel(
 
         SnackbarHost(hostState = snackbarHostState, modifier = Modifier.padding(vertical = 4.dp))
 
-        // Show empty state.
-        if (messages.isEmpty() && pickedImagesCount == 0 && pickedAudioClipsCount == 0) {
-          emptyStateComposable(selectedModel)
-        }
         // Loading screen when model is initialized for that first time.
         val isFirstInitializing =
           modelInitStatus is Model.InitializationStatus.Initializing &&
             modelManagerViewModel.isFirstInitialization(selectedModel)
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.Center,
+
+        // Show empty state.
+        if (
+          messages.isEmpty() &&
+            pickedImagesCount == 0 &&
+            pickedAudioClipsCount == 0 &&
+            !isFirstInitializing
         ) {
-          AnimatedVisibility(
-            isFirstInitializing,
-            enter = fadeIn() + scaleIn(initialScale = 0.9f),
-            exit = fadeOut() + scaleOut(targetScale = 0.9f),
-          ) {
-            Box(modifier = Modifier.background(MaterialTheme.colorScheme.surface).fillMaxSize()) {
-              Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                RotationalLoader(size = 32.dp)
-                Text(
-                  stringResource(R.string.aichat_initializing_title),
-                  style =
-                    MaterialTheme.typography.headlineLarge.copy(
-                      fontSize = 24.sp,
-                      fontWeight = FontWeight.Bold,
-                    ),
-                )
-                Text(
-                  stringResource(R.string.aichat_initializing_content),
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  textAlign = TextAlign.Center,
-                )
-              }
-            }
-          }
+          emptyStateComposable(selectedModel)
         }
+
+        ModelInitializingPanel(visible = isFirstInitializing)
 
         FloatingBanner(
           visible = showImageLimitBanner,
-          text = stringResource(R.string.aicore_image_limit_message),
+          text =
+            pluralStringResource(
+              R.plurals.model_image_limit_message,
+              selectedModel.maxImageCount,
+              selectedModel.maxImageCount,
+            ),
           modifier =
             Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp),
         )
@@ -992,8 +1013,8 @@ fun ChatPanel(
         onPickedImagesChanged = { pickedImagesCount = it.size },
         onPickedAudioClipsChanged = { pickedAudioClipsCount = it.size },
         showPromptTemplatesInMenu = false,
-        showSkillsPicker = task.id === BuiltInTaskId.LLM_AGENT_CHAT,
-        showMcpPicker = task.id === BuiltInTaskId.LLM_AGENT_CHAT,
+        showSkillsPicker = task.id == BuiltInTaskId.LLM_AGENT_CHAT && !selectedModel.isAiCore,
+        showMcpPicker = task.id == BuiltInTaskId.LLM_AGENT_CHAT && !selectedModel.isAiCore,
         showLiveMetricsToggle = hasLiveMetrics,
         isLiveMetricsVisible = showLiveMetrics,
         showLiveMetricsPrompt = uiState.showLiveMetricsPrompt,
@@ -1024,10 +1045,14 @@ fun ChatPanel(
         asrDictationUiState = asrDictationUiState,
         onStartAsrDictation = asrDictationViewModel?.let { vm -> vm::start },
         onFinishAsrDictation = asrDictationViewModel?.let { vm -> vm::finish },
+        onSendAsrDictation = asrDictationViewModel?.let { vm -> vm::finishAndSend },
         onCancelAsrDictation = asrDictationViewModel?.let { vm -> vm::cancel },
         onAsrDictationError = { customErrorMessage = asrUnavailableMsg },
+        availableSkills = availableSkills,
+        slashSkillOverlayState = slashSkillOverlayState,
       )
     }
+    SlashSkillOverlayLayer(state = slashSkillOverlayState)
   }
 
   // Error dialog.

@@ -44,16 +44,7 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.Task
 
 private val SHAPES: List<Int> =
-  listOf(
-    // Ask image.
-    R.drawable.circle,
-    // Audio scribe
-    R.drawable.double_circle,
-    // Prompt lab
-    R.drawable.pantegon,
-    // AI chat,
-    R.drawable.four_circle,
-  )
+  listOf(R.drawable.pantegon, R.drawable.four_circle, R.drawable.circle, R.drawable.double_circle)
 
 /**
  * Composable that displays an icon representing a task. It consists of a background image and a
@@ -99,21 +90,24 @@ fun TaskIcon(
     if (animationProgress >= 0.8) {
       iconAnimationProgress = (animationProgress - 0.8f) / 0.2f
     }
-    Icon(
-      task.icon ?: ImageVector.vectorResource(task.iconVectorResourceId!!),
-      tint = Color.White,
-      modifier =
-        Modifier.size(width * 0.55f)
-          .graphicsLayer { alpha = iconAnimationProgress }
-          .scale(iconAnimationProgress),
-      contentDescription = null,
-    )
+    val iconVector = task.icon ?: task.iconVectorResourceId?.let { ImageVector.vectorResource(it) }
+    if (iconVector != null) {
+      Icon(
+        iconVector,
+        tint = Color.White,
+        modifier =
+          Modifier.size(width * 0.55f)
+            .graphicsLayer { alpha = iconAnimationProgress }
+            .scale(iconAnimationProgress),
+        contentDescription = null,
+      )
+    }
   }
 }
 
 @Composable
 private fun getTaskIconBgShape(task: Task): Painter {
-  val colorIndex: Int = task.index % SHAPES.size
+  val colorIndex: Int = task.index.coerceAtLeast(0) % SHAPES.size
   return painterResource(SHAPES[colorIndex])
 }
 

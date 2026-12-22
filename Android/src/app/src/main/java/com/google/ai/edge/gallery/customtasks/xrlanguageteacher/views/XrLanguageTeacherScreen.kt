@@ -92,6 +92,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.handl
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.openCutoutEditor
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.registerModelForSessionPrewarm
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.resetLessonSession
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.retryInstalledSpeechEnginesOnPreferencesDismiss
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.runLessonTurn
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.selectVocabCard
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.setupXrTapListener
@@ -480,6 +481,7 @@ fun XrLanguageTeacherScreen(
         onTapScreen = { viewModel.handleGlassesTap(model, onRunningStateChanged) },
         glassesCameraBitmap = glassesCameraBitmap,
         isRecording = uiState.isRecordingAsr,
+        isFollowUp = uiState.isSessionActive,
         liveTranscript = uiState.liveAsrTranscript,
         isRunningInference = uiState.isRunningInference,
         isSpeakingTts = uiState.isSpeakingTts,
@@ -667,6 +669,7 @@ fun XrLanguageTeacherScreen(
         showPreferencesDialog = false
         activeLanguageNotice?.let(viewModel::acknowledgeLanguageNotice)
         pendingLanguageNotice = null
+        viewModel.retryInstalledSpeechEnginesOnPreferencesDismiss(languagePacks.uiState)
       },
       personaPreviewState = uiState.personaPreviewState,
       isPersonaPreviewAvailable =

@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +52,7 @@ import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelCapability
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.firebaseAnalytics
+import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessage
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageAudioClip
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageFile
@@ -85,16 +87,18 @@ fun LlmChatScreen(
   viewModel: LlmChatViewModel = hiltViewModel(),
   allowEditingSystemPrompt: Boolean = false,
   curSystemPrompt: String = "",
+  defaultSystemPrompt: String? = null,
   onSystemPromptChanged: (String) -> Unit = {},
   emptyStateComposable: @Composable (Model) -> Unit = {},
   sendMessageTrigger: SendMessageTrigger? = null,
   showImagePicker: Boolean = false,
   showAudioPicker: Boolean = false,
   showTextFilePicker: Boolean = false,
-  getActiveSkills: () -> List<String> = { emptyList() },
+  getActiveSkills: (String) -> List<String> = { emptyList() },
   skillCount: Int = 0,
   mcpCount: Int = 0,
   mcpToolsCount: Int = 0,
+  availableSkills: List<Skill> = emptyList(),
 ) {
   ChatViewWrapper(
     viewModel = viewModel,
@@ -110,6 +114,7 @@ fun LlmChatScreen(
     composableBelowMessageList = composableBelowMessageList,
     allowEditingSystemPrompt = allowEditingSystemPrompt,
     curSystemPrompt = curSystemPrompt,
+    defaultSystemPrompt = defaultSystemPrompt,
     skillCount = skillCount,
     mcpCount = mcpCount,
     mcpToolsCount = mcpToolsCount,
@@ -120,6 +125,7 @@ fun LlmChatScreen(
     showAudioPicker = showAudioPicker,
     showTextFilePicker = showTextFilePicker,
     getActiveSkills = getActiveSkills,
+    availableSkills = availableSkills,
   )
 }
 
@@ -159,14 +165,12 @@ fun LlmAskImageScreen(
             style = emptyStateTitle,
             modifier = Modifier.semantics { heading() },
           )
-          val contentRes =
-            if (model.isAiCore) {
-              R.string.askimage_emptystate_content_aicore
-            } else {
-              R.string.askimage_emptystate_content
-            }
           Text(
-            stringResource(contentRes),
+            pluralStringResource(
+              R.plurals.askimage_emptystate_content,
+              model.maxImageCount,
+              model.maxImageCount,
+            ),
             style = emptyStateContent,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -241,15 +245,17 @@ fun ChatViewWrapper(
   emptyStateComposable: @Composable (Model) -> Unit = {},
   allowEditingSystemPrompt: Boolean = false,
   curSystemPrompt: String = "",
+  defaultSystemPrompt: String? = null,
   onSystemPromptChanged: (String) -> Unit = {},
   sendMessageTrigger: SendMessageTrigger? = null,
   showImagePicker: Boolean = false,
   showAudioPicker: Boolean = false,
   showTextFilePicker: Boolean = false,
-  getActiveSkills: () -> List<String> = { emptyList() },
+  getActiveSkills: (String) -> List<String> = { emptyList() },
   skillCount: Int = 0,
   mcpCount: Int = 0,
   mcpToolsCount: Int = 0,
+  availableSkills: List<Skill> = emptyList(),
 ) {
   val context = LocalContext.current
   val task = modelManagerViewModel.getTaskById(id = taskId)!!
@@ -310,7 +316,7 @@ fun ChatViewWrapper(
           allowThinking = task.allowCapability(ModelCapability.LLM_THINKING, model),
         )
 
-        val activeSkills = getActiveSkills()
+        val activeSkills = getActiveSkills(text)
         Log.d(
           TAG,
           "Analytics: generate_action, capability_name=${task.id}, active_skills=${activeSkills.joinToString(",")}, active_mcp_servers_count=$mcpCount, active_mcp_tools_count=$mcpToolsCount",
@@ -362,6 +368,7 @@ fun ChatViewWrapper(
             val messages = ChatMessageMapper.deserializeProtoMessages(session.messagesList)
             ensureActive()
             viewModel.currentSessionId = session.sessionId
+            viewModel.restoreConversationState(session = session, model = selectedModel)
             viewModel.setRestoredMessages(model = selectedModel, messages = messages)
             onResetSessionClickedOverride(task, selectedModel, messages, /* clearHistory= */ false)
           } catch (e: CancellationException) {
@@ -417,8 +424,10 @@ fun ChatViewWrapper(
     emptyStateComposable = emptyStateComposable,
     allowEditingSystemPrompt = allowEditingSystemPrompt,
     curSystemPrompt = curSystemPrompt,
+    defaultSystemPrompt = defaultSystemPrompt ?: task.defaultSystemPrompt,
     onSystemPromptChanged = onSystemPromptChanged,
     sendMessageTrigger = sendMessageTrigger,
+    availableSkills = availableSkills,
     showAudioPicker = showAudioPicker,
     showTextFilePicker = showTextFilePicker,
   )

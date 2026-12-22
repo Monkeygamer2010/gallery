@@ -28,7 +28,7 @@ plugins {
 
 android {
   namespace = "com.google.ai.edge.gallery"
-  compileSdk { this.version = release(37) { minorApiLevel = 0 } }
+  compileSdk { this.version = release(37) { minorApiLevel = 1 } }
 
   defaultConfig {
     // PhoneAgent fork: own application id, so it installs next to upstream's app.
@@ -37,9 +37,9 @@ android {
     targetSdk = 37
     // PhoneAgent fork: versionCode stays 46, the code every PhoneAgent build has had, so builds
     // of any branch install over each other in both directions (Android refuses a lower code,
-    // and upstream's 52 would block going back). versionName is upstream's tag plus our suffix.
+    // and upstream's 60 would block going back). versionName is upstream's tag plus our suffix.
     versionCode = 46
-    versionName = "1.0.23-phoneagent.1"
+    versionName = "1.0.25-phoneagent.1"
 
     // Needed for HuggingFace auth workflows.
     // Use the scheme of the "Redirect URLs" in HuggingFace app.
@@ -131,9 +131,10 @@ dependencies {
   implementation(libs.androidx.media3.transformer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.coil.compose)
-  // PhoneAgent fork, upstream sync 1.0.23: upstream also adds XR "projected", five ML Kit GenAI
-  // libraries and MediaPipe tasks-audio here. They serve the XR language teacher and the voice
-  // features, which are out of the build (phoneagent-excluded-sources.txt), so they are left out.
+  // PhoneAgent fork, upstream syncs 1.0.23 and 1.0.25: upstream also adds XR "projected", six
+  // ML Kit GenAI libraries and MediaPipe tasks-audio and tasks-decision here. They serve the XR
+  // language teacher, the voice features, AICore and Decision Lab, which are out of the build
+  // (phoneagent-excluded-sources.txt), so they are left out.
   implementation(libs.androidx.pdf.core)
   implementation(libs.androidx.pdf.document.service)
 }

@@ -30,6 +30,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.ASR_E
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.ASR_FINALIZE_TIMEOUT_MS
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.TAG
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.XrLanguageTeacherViewModel
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.notifyLessonObservers
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.xr.XrEarconType
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.supplementary.SpeechModality
@@ -43,6 +44,8 @@ import com.google.ai.edge.gallery.services.asr.AsrServiceError
 import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
 import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import com.google.ai.edge.gallery.services.asr.SystemSpeechAsrService
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.catch
@@ -51,13 +54,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 /**
+ * Returns whether the concrete installed on-device locale set is already known for ASR [modelId]
+ * (so an empty list means 0 installed languages rather than unrestricted support).
+ */
+internal fun XrLanguageTeacherViewModel.isSupportedLocaleSetKnownForAsrModel(
+  modelId: String
+): Boolean {
+  val engineType = AsrModelRegistry.resolveEngineType(modelId) ?: return false
+  if (!AsrModelRegistry.isSystemEngine(engineType)) return false
+  val service = asrServiceProvider.serviceOrNull(engineType) as? SystemSpeechAsrService
+  return service?.languageSupport?.value != null
+}
+
+/**
  * Returns the BCP-47 locales reported by the ASR engine or [AsrModelRegistry] for [modelId], or an
- * empty list when unrestricted (such as System Default ASR).
+ * empty list when unrestricted or when built-in Android Speech Recognition has 0 installed
+ * on-device languages (see [isSupportedLocaleSetKnownForAsrModel]).
  */
 internal fun XrLanguageTeacherViewModel.getSupportedLocaleTagsForAsrModel(
   modelId: String
 ): List<String> {
   val engineType = AsrModelRegistry.resolveEngineType(modelId)
+  if (engineType != null && AsrModelRegistry.isSystemEngine(engineType)) {
+    val systemService = asrServiceProvider.serviceOrNull(engineType) as? SystemSpeechAsrService
+    systemService?.languageSupport?.value?.let { support ->
+      return support.installedOnDeviceLanguages
+    }
+  }
   val engineTags =
     engineType
       ?.let { type ->
@@ -168,6 +191,28 @@ internal suspend fun XrLanguageTeacherViewModel.selectedAsrEngineErrorCause(
   val engineCause =
     when {
       model != null -> speechSelectionUseCase.resolveState(model).toSpeechEngineErrorCause()
+      service is SystemSpeechAsrService -> {
+        var support = service.queryOnDeviceLanguageSupport()
+        if (
+          !support.isServiceAvailable ||
+            (support.supportsOnDeviceDownloads &&
+              !SystemSpeechAsrService.matchesAnyLanguageTag(
+                languageTag,
+                support.installedOnDeviceLanguages,
+              ))
+        ) {
+          support = service.queryOnDeviceLanguageSupport(forceRefresh = true)
+        }
+        when {
+          !support.isServiceAvailable -> SpeechEngineErrorCause.SPEECH_SERVICES_OUTDATED
+          support.supportsOnDeviceDownloads &&
+            !SystemSpeechAsrService.matchesAnyLanguageTag(
+              languageTag,
+              support.installedOnDeviceLanguages,
+            ) -> SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+          else -> null
+        }
+      }
       !AsrModelRegistry.isSystemEngine(engineType) &&
         speechSelectionUseCase.hasRegisteredModels(SpeechModality.ASR) ->
         SpeechEngineErrorCause.NOT_SUPPORTED
@@ -213,27 +258,28 @@ internal fun XrLanguageTeacherViewModel.prepareAsrEngine() {
   val initialModelId = selectedAsrModelID.value
   markAsrWarming(engine = SpeechEngine.fromAsrModelId(initialModelId))
   val previousJob = prepareSpeechJob
-  prepareSpeechJob = viewModelScope.launch {
-    // Native preparation isn't cancellable, so wait for the previous one to finish.
-    previousJob?.cancelAndJoin()
-    val modelId = selectedAsrModelID.value
-    updateUiState {
-      it.copy(
-        asrEngine = SpeechEngine.fromAsrModelId(modelId) ?: it.asrEngine,
-        asrReadiness = SpeechEngineReadiness.WARMING,
-        asrErrorCause = null,
-      )
+  prepareSpeechJob =
+    pendingWork.launch(viewModelScope) {
+      // Native preparation isn't cancellable, so wait for the previous one to finish.
+      previousJob?.cancelAndJoin()
+      val modelId = selectedAsrModelID.value
+      updateUiState {
+        it.copy(
+          asrEngine = SpeechEngine.fromAsrModelId(modelId) ?: it.asrEngine,
+          asrReadiness = SpeechEngineReadiness.WARMING,
+          asrErrorCause = null,
+        )
+      }
+      val preparation = prepareSelectedAsrEngine(resolveHostAsrLanguageTag())
+      val service = preparation.service
+      if (service != null) {
+        activeAsrService = service
+        updateUiState { it.copy(asrReadiness = SpeechEngineReadiness.READY, asrErrorCause = null) }
+      } else {
+        reportAsrEngineFailure(preparation.errorCause ?: SpeechEngineErrorCause.OTHER)
+      }
+      completePendingGreetingIfReady()
     }
-    val preparation = prepareSelectedAsrEngine(resolveHostAsrLanguageTag())
-    val service = preparation.service
-    if (service != null) {
-      activeAsrService = service
-      updateUiState { it.copy(asrReadiness = SpeechEngineReadiness.READY, asrErrorCause = null) }
-    } else {
-      reportAsrEngineFailure(preparation.errorCause ?: SpeechEngineErrorCause.OTHER)
-    }
-    completePendingGreetingIfReady()
-  }
 }
 
 /**
@@ -289,7 +335,27 @@ internal fun XrLanguageTeacherViewModel.joinTranscript(base: String, addition: S
 internal val XrLanguageTeacherViewModel.isAsrRecordingOrPending: Boolean
   get() = uiState.value.isRecordingAsr || asrRecordingJob?.isActive == true
 
-fun XrLanguageTeacherViewModel.startAsrRecording(initialPrefix: String = "") {
+/**
+ * Starts recording the student's question, after the teacher's speech stops and the engine is
+ * ready, continuing [initialPrefix] when given.
+ *
+ * [audioSource], when given, replaces the microphone (or the glasses microphone in XR mode) for
+ * this recording, like the on-device eval does with recorded questions. It is invoked on the main
+ * thread (`viewModelScope`) and should return quickly (for example, open a pipe and write to it
+ * from a background thread). It returns a readable pipe of raw 16 kHz 16-bit mono PCM audio (see
+ * [AsrRecordingOptions.externalAudioSource]), and is called again for each recognition segment:
+ * continuous dictation starts a new segment after each silence timeout. Ownership of each returned
+ * [ParcelFileDescriptor] transfers to the ASR engine once it invokes the segment source (or is
+ * closed if the engine ignores it, such as SystemSpeech below API 33). If [audioSource] returns
+ * `null` on the first segment, the recording fails cleanly; on a subsequent segment (for example
+ * after a finite clip reaches EOF), continuous dictation stops starting new segments instead of
+ * falling back to the hardware microphone, preserving the transcript collected so far until
+ * [stopAsrRecording] is called.
+ */
+fun XrLanguageTeacherViewModel.startAsrRecording(
+  initialPrefix: String = "",
+  audioSource: (() -> ParcelFileDescriptor?)? = null,
+) {
   if (isAsrRecordingOrPending) return
   if (uiState.value.hasSpeechEngineError) {
     // The lesson is paused until the failed engine works again; show why instead of recording.
@@ -301,6 +367,7 @@ fun XrLanguageTeacherViewModel.startAsrRecording(initialPrefix: String = "") {
   }
   val epoch = asrSessionEpoch.incrementAndGet()
   isStoppingAsr = false
+  isAsrObserverRecording.set(false)
   // Stop the teacher's speech; the recording waits for the engine stop below.
   cancelFillerPresynthesis()
   stopTtsPlayback()
@@ -349,6 +416,8 @@ fun XrLanguageTeacherViewModel.startAsrRecording(initialPrefix: String = "") {
           asrErrorCause = null,
         )
       }
+      isAsrObserverRecording.set(true)
+      notifyLessonObservers { it.onAsrRecordingStarted() }
       asrAmplitudeJob = viewModelScope.launch {
         service.currentAmplitude.collect { level ->
           if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
@@ -359,6 +428,8 @@ fun XrLanguageTeacherViewModel.startAsrRecording(initialPrefix: String = "") {
       startRecognitionSegment(
         epoch = epoch,
         segmentBaseTranscript = uiState.value.confirmedTranscript,
+        audioSource = audioSource,
+        isFirstSegment = true,
       )
     } catch (e: Exception) {
       if (e is CancellationException) throw e
@@ -381,6 +452,9 @@ fun XrLanguageTeacherViewModel.onNoSpeechHeard() {
 }
 
 internal fun XrLanguageTeacherViewModel.reportAsrFailure(reason: String) {
+  if (!isStoppingAsr) {
+    isAsrObserverRecording.set(false)
+  }
   updateUiState {
     it.copy(
       isRecordingAsr = false,
@@ -404,81 +478,111 @@ internal fun XrLanguageTeacherViewModel.reportAsrFailure(reason: String) {
 internal suspend fun XrLanguageTeacherViewModel.startRecognitionSegment(
   epoch: Long,
   segmentBaseTranscript: String,
+  audioSource: (() -> ParcelFileDescriptor?)? = null,
+  isFirstSegment: Boolean = false,
 ) {
   if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr || isStoppingAsr) return
+  var callerPfd: ParcelFileDescriptor? = null
+  val callerPfdConsumed = AtomicBoolean(false)
   val externalAudioSource: (() -> ParcelFileDescriptor?)? =
-    if (uiState.value.isXrMode) {
-      { xrGlassesManager.openGlassesMicStream() }
-    } else {
-      null
+    when {
+      audioSource != null -> {
+        // A caller-supplied source returning null on a follow-up segment (e.g. finite eval clip
+        // EOF) stops segment restarts rather than falling back to the hardware microphone. On the
+        // first segment, nothing was recorded yet, so fail cleanly instead of hanging in recording.
+        val pfd = audioSource()
+        if (pfd == null) {
+          if (isFirstSegment) {
+            reportAsrFailure(reason = ASR_ERROR_NO_SPEECH)
+          }
+          return
+        }
+        callerPfd = pfd
+        { if (callerPfdConsumed.compareAndSet(false, true)) pfd else null }
+      }
+      uiState.value.isXrMode -> ({ xrGlassesManager.openGlassesMicStream() })
+      else -> null
     }
   val service =
     resolveSelectedAsrService()
       ?: run {
+        callerPfd?.close()
         reportAsrEngineFailure(SpeechEngineErrorCause.NOT_SUPPORTED)
         return
       }
   var latestSegmentText = ""
   var segmentFailed = false
   // XR Language Teacher's HUD and continuous-dictation loop rely on live interim transcripts.
-  service
-    .startRecording(
-      options =
-        AsrRecordingOptions(showInterimResults = true, externalAudioSource = externalAudioSource)
-    )
-    .catch { e ->
-      segmentFailed = true
-      val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
-      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
-      if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
-        Log.d(TAG, "Non-fatal ASR silence timeout; restarting segment for continuous dictation")
-        val newConfirmed =
-          if (latestSegmentText.isNotBlank()) {
-            joinTranscript(segmentBaseTranscript, latestSegmentText)
-          } else {
-            uiState.value.confirmedTranscript
+  try {
+    service
+      .startRecording(
+        options =
+          AsrRecordingOptions(showInterimResults = true, externalAudioSource = externalAudioSource)
+      )
+      .catch { e ->
+        segmentFailed = true
+        val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
+        if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
+        if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
+          Log.d(TAG, "Non-fatal ASR silence timeout; restarting segment for continuous dictation")
+          val newConfirmed =
+            if (latestSegmentText.isNotBlank()) {
+              joinTranscript(segmentBaseTranscript, latestSegmentText)
+            } else {
+              uiState.value.confirmedTranscript
+            }
+          updateUiState {
+            it.copy(
+              confirmedTranscript = newConfirmed,
+              liveAsrTranscript = newConfirmed,
+              interimTranscript = "",
+              audioLevel = 0f,
+            )
           }
-        updateUiState {
-          it.copy(
-            confirmedTranscript = newConfirmed,
-            liveAsrTranscript = newConfirmed,
-            interimTranscript = "",
-            audioLevel = 0f,
-          )
-        }
-        scheduleNextRecognitionSegmentIfNeeded(epoch)
-      } else {
-        Log.w(TAG, "ASR recording error: $error")
-        xrGlassesManager.stopGlassesMicStream()
-        val engineType = selectedAsrEngineType
-        val installsLanguagePacks =
-          engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
-        val engineCause =
-          asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
-        if (engineCause != null) {
-          reportAsrEngineFailure(engineCause)
+          scheduleNextRecognitionSegmentIfNeeded(epoch, audioSource)
         } else {
-          reportAsrFailure(reason = error.toString())
+          Log.w(TAG, "ASR recording error: $error")
+          xrGlassesManager.stopGlassesMicStream()
+          val engineType = selectedAsrEngineType
+          val installsLanguagePacks =
+            engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
+          val engineCause =
+            asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
+          if (engineCause != null) {
+            reportAsrEngineFailure(engineCause)
+          } else {
+            reportAsrFailure(reason = error.toString())
+          }
         }
       }
-    }
-    .collect { segmentText ->
-      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
-      latestSegmentText = segmentText
-      updateUiState { current ->
-        val total = joinTranscript(segmentBaseTranscript, segmentText)
-        val confirmed = current.confirmedTranscript
-        val interim =
-          if (
-            confirmed.isNotEmpty() && total.startsWith(confirmed) && total.length > confirmed.length
-          ) {
-            total.substring(confirmed.length).trimStart()
-          } else {
-            segmentText.trim()
-          }
-        current.copy(liveAsrTranscript = total, interimTranscript = interim)
+      .collect { segmentText ->
+        if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
+        latestSegmentText = segmentText
+        updateUiState { current ->
+          val total = joinTranscript(segmentBaseTranscript, segmentText)
+          val confirmed = current.confirmedTranscript
+          val interim =
+            if (
+              confirmed.isNotEmpty() &&
+                total.startsWith(confirmed) &&
+                total.length > confirmed.length
+            ) {
+              total.substring(confirmed.length).trimStart()
+            } else {
+              segmentText.trim()
+            }
+          current.copy(liveAsrTranscript = total, interimTranscript = interim)
+        }
+      }
+  } finally {
+    if (callerPfdConsumed.compareAndSet(false, true)) {
+      try {
+        callerPfd?.close()
+      } catch (e: Exception) {
+        Log.w(TAG, "Error closing unconsumed ASR audio source descriptor", e)
       }
     }
+  }
 
   if (!segmentFailed && asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
     val total =
@@ -493,12 +597,15 @@ internal suspend fun XrLanguageTeacherViewModel.startRecognitionSegment(
       }
     }
     if (!isStoppingAsr && uiState.value.isRecordingAsr) {
-      scheduleNextRecognitionSegmentIfNeeded(epoch)
+      scheduleNextRecognitionSegmentIfNeeded(epoch, audioSource)
     }
   }
 }
 
-internal fun XrLanguageTeacherViewModel.scheduleNextRecognitionSegmentIfNeeded(epoch: Long) {
+internal fun XrLanguageTeacherViewModel.scheduleNextRecognitionSegmentIfNeeded(
+  epoch: Long,
+  audioSource: (() -> ParcelFileDescriptor?)? = null,
+) {
   val service = resolveSelectedAsrService() ?: return
   asrRecordingJob = viewModelScope.launch {
     yield()
@@ -514,6 +621,8 @@ internal fun XrLanguageTeacherViewModel.scheduleNextRecognitionSegmentIfNeeded(e
       startRecognitionSegment(
         epoch = epoch,
         segmentBaseTranscript = uiState.value.confirmedTranscript,
+        audioSource = audioSource,
+        isFirstSegment = false,
       )
     } catch (e: CancellationException) {
       throw e
@@ -554,12 +663,16 @@ fun XrLanguageTeacherViewModel.stopAsrRecording(onResult: (String) -> Unit) {
         lastSpokenQuestion = finalTranscript.ifBlank { null },
       )
     }
+    if (isAsrObserverRecording.getAndSet(false)) {
+      notifyLessonObservers { it.onAsrFinished(finalTranscript) }
+    }
     onResult(finalTranscript)
   }
 }
 
 fun XrLanguageTeacherViewModel.cancelAsrRecording() {
   isStoppingAsr = true
+  isAsrObserverRecording.set(false)
   asrSessionEpoch.incrementAndGet()
   asrRecordingJob?.cancel()
   asrRecordingJob = null

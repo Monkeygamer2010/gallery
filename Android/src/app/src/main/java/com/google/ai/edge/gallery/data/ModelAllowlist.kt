@@ -96,6 +96,18 @@ data class AllowedModel(
   val taskTypes: List<String>? = null,
   val disabled: Boolean? = null,
   val llmSupportImage: Boolean? = null,
+  /**
+   * Maximum number of images the user may attach over the course of one chat with this model, in
+   * `1..MAX_IMAGE_COUNT`. Optional so allowlists can be rolled out independently of the app:
+   * - Missing: AICore (Gemini Nano) entries default to a single image, because the Gemma 4 E2B
+   *   variant does not reliably tell several images apart; every other LLM entry defaults to the
+   *   app-wide [MAX_IMAGE_COUNT].
+   * - Out of range: clamped into `1..MAX_IMAGE_COUNT` rather than rejected, so a typo in a remote
+   *   allowlist cannot take the model down.
+   *
+   * App builds that predate this field ignore it.
+   */
+  val llmMaxImageCount: Int? = null,
   val llmSupportAudio: Boolean? = null,
   val llmSupportTinyGarden: Boolean? = null,
   val llmSupportMobileActions: Boolean? = null,
@@ -135,7 +147,7 @@ data class AllowedModel(
       deviceRequirement
         ?: DeviceRequirementSets.AICORE_LLM.takeIf { runtimeType == RuntimeType.AICORE }
 
-  fun toModel(): Model? {
+  fun toModel(soc: String = SOC): Model? {
     val effectiveModelType = modelType ?: ModelType.TASK
     val resolvedRuntime = runtimeType ?: RuntimeType.LITERT_LM
     if (
@@ -159,7 +171,7 @@ data class AllowedModel(
     // Handle per-soc model files.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       if (socToModelFiles?.isNotEmpty() == true) {
-        socToModelFiles.get(SOC)?.let { info ->
+        socToModelFiles[soc]?.let { info ->
           Log.d(TAG, "Found soc-specific model files for model $name: $info")
           version = info.commitHash ?: "-"
           downloadedFileName = info.modelFile?.let { getBaseFileName(it) } ?: "-"
@@ -190,7 +202,7 @@ data class AllowedModel(
     var acceleratorsStr = defaultConfig?.accelerators
 
     if (isPixelDevice()) {
-      finalDescription = description.replace(Regex("\\bNPU\\b"), "TPU")
+      finalDescription = finalDescription.replace(Regex("\\bNPU\\b"), "TPU")
       acceleratorsStr = acceleratorsStr?.replace(Regex("\\bnpu\\b"), "tpu")
     }
 
@@ -280,10 +292,13 @@ data class AllowedModel(
       )
     val llmProfile =
       if (isLlmModel) {
+        val defaultMaxImageCount = if (resolvedRuntime == RuntimeType.AICORE) 1 else MAX_IMAGE_COUNT
         LlmProfile(
           supportTinyGarden = llmSupportTinyGarden == true,
           supportMobileActions = llmSupportMobileActions == true,
           maxTokens = llmMaxToken,
+          // Clamp rather than reject: a typo in a remote allowlist must not take the model down.
+          maxImageCount = (llmMaxImageCount ?: defaultMaxImageCount).coerceIn(1, MAX_IMAGE_COUNT),
         )
       } else {
         null
@@ -318,6 +333,15 @@ data class AllowedModel(
       } else {
         null
       }
+    val resolvedBestForTaskIds =
+      if (
+        name.startsWith("EmbeddingGemma-2") &&
+          bestForTaskTypes?.contains(BuiltInTaskId.DECISION_LAB) != true
+      ) {
+        (bestForTaskTypes ?: emptyList()) + BuiltInTaskId.DECISION_LAB
+      } else {
+        bestForTaskTypes ?: emptyList()
+      }
     return Model(
       name = name,
       modelId = modelId,
@@ -345,7 +369,7 @@ data class AllowedModel(
       supportAudio = llmSupportAudio == true,
       capabilities = capabilities ?: emptyList(),
       capabilityToTaskTypes = capabilityToTaskTypes ?: emptyMap(),
-      bestForTaskIds = bestForTaskTypes ?: listOf(),
+      bestForTaskIds = resolvedBestForTaskIds,
       metadata = metadata ?: ModelMetadata(),
     )
   }

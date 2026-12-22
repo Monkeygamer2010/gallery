@@ -74,7 +74,7 @@ jobs:
           cache: gradle
 
       - name: Install Android SDK platform 37
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;37.0.0" > /dev/null
 
       # Unit tests of the privacy rules themselves: the guard rejects each library upstream would
       # bring in, the APK check finds excluded upstream code and assets, the permission set,

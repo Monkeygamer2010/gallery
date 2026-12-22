@@ -32,7 +32,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -63,6 +65,9 @@ private val TOOLTIP_ANCHOR_SPACING = 6.dp
  * @param tooltipText The explanation shown in the tooltip.
  * @param contentDescription Accessibility label for the icon button, e.g. "About supported
  *   languages".
+ * @param iconTint Tint of the (i) glyph. Override it when the button sits on a surface other than
+ *   the theme's, e.g. over video.
+ * @param iconSize Size of the (i) glyph inside the icon button.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +75,8 @@ fun InfoTooltipIconButton(
   tooltipText: String,
   contentDescription: String,
   modifier: Modifier = Modifier,
+  iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+  iconSize: Dp = INFO_ICON_SIZE,
 ) {
   val tooltipState = rememberTooltipState(isPersistent = true)
   val coroutineScope = rememberCoroutineScope()
@@ -87,8 +94,8 @@ fun InfoTooltipIconButton(
       Icon(
         imageVector = Icons.Outlined.Info,
         contentDescription = contentDescription,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(INFO_ICON_SIZE),
+        tint = iconTint,
+        modifier = Modifier.size(iconSize),
       )
     }
   }

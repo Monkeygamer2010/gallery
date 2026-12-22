@@ -28,14 +28,15 @@ import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrPreparationConfig
 import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
+import com.google.ai.edge.gallery.services.asr.SystemSpeechAsrService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
 /**
- * Returns the ASR engine that recognizes [learnLanguage] in the study games: the user's selected
- * engine when it supports [learnLanguage] and is ready for it (by the lesson's model and language
- * pack checks), or else the system speech recognizer, so the games work in every learn language.
- * Returns `null` when no engine is registered.
+ * Returns the user's selected ASR engine configured to recognize [learnLanguage] in the study
+ * games, or `null` when the selected engine is not registered, does not support [learnLanguage], or
+ * is not ready for it (by the lesson's model and language pack checks). Never falls back silently
+ * to another ASR engine.
  *
  * Preparing the engine for [learnLanguage] changes the language of the shared engine, so the game
  * ViewModels have the lesson prepare it for the host language again after the game.
@@ -43,27 +44,33 @@ import kotlinx.coroutines.CoroutineScope
 internal suspend fun XrLanguageTeacherViewModel.resolveGameAsrTarget(
   learnLanguage: Language
 ): XrLanguageTeacherGameAsrTarget? {
-  val engineType = selectedAsrEngineType
+  val engineType = selectedAsrEngineType ?: return null
   val modelId = selectedAsrModelID.value
-  if (engineType != null && !AsrModelRegistry.isSystemEngine(engineType)) {
-    val localeTag =
-      resolveEngineLocaleTagForLanguage(learnLanguage, getSupportedLocaleTagsForAsrModel(modelId))
-    val service = asrServiceProvider.serviceOrNull(engineType)
-    if (localeTag != null && service != null && isLanguageReady(engineType, service, localeTag)) {
-      val config =
-        AsrSessionSettings(modelId = modelId, languageCode = localeTag, showInterimResults = true)
-          .preparationConfig()
-      return gameAsrTarget(engineType, config)
+  val service = asrServiceProvider.serviceOrNull(engineType) ?: return null
+  if (AsrModelRegistry.isSystemEngine(engineType)) {
+    val localeTag = learnLanguage.toLocale().toLanguageTag()
+    if (service is SystemSpeechAsrService && !isLanguageReady(engineType, service, localeTag)) {
+      return null
     }
+    val systemConfig =
+      AsrSessionSettings(
+          modelId = AsrModelIdentifier.SYSTEM_DEFAULT,
+          languageCode = localeTag,
+          showInterimResults = true,
+        )
+        .preparationConfig()
+    return gameAsrTarget(engineType, systemConfig)
   }
-  val systemConfig =
-    AsrSessionSettings(
-        modelId = AsrModelIdentifier.SYSTEM_DEFAULT,
-        languageCode = learnLanguage.toLocale().toLanguageTag(),
-        showInterimResults = true,
-      )
+  val localeTag =
+    resolveEngineLocaleTagForLanguage(learnLanguage, getSupportedLocaleTagsForAsrModel(modelId))
+      ?: return null
+  if (!isLanguageReady(engineType, service, localeTag)) {
+    return null
+  }
+  val config =
+    AsrSessionSettings(modelId = modelId, languageCode = localeTag, showInterimResults = true)
       .preparationConfig()
-  return gameAsrTarget(AsrEngineType.SYSTEM_DEFAULT, systemConfig)
+  return gameAsrTarget(engineType, config)
 }
 
 /**

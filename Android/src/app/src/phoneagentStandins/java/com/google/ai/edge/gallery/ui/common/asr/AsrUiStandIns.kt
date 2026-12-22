@@ -52,6 +52,8 @@ class ChatAsrDictationViewModel private constructor() {
 
   fun finish(onTranscript: (String) -> Unit) {}
 
+  fun finishAndSend(onTranscript: (String) -> Unit) {}
+
   fun cancel() {}
 }
 
@@ -77,6 +79,7 @@ fun rememberChatAsrDictationActions(
   onStartAsrDictation: ((onEndedBySession: (transcript: String, failed: Boolean) -> Unit) -> Unit)? =
     null,
   onFinishAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = null,
+  onSendAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = onFinishAsrDictation,
   onCancelAsrDictation: (() -> Unit)? = null,
   onAsrDictationError: () -> Unit = {},
 ): ChatAsrDictationActions = remember {

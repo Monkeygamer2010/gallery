@@ -99,6 +99,42 @@ class ApkRulesTest {
     )
   }
 
+  /** What upstream 1.0.25 adds to its manifest: two deep links and two more speech queries. */
+  @Test
+  fun upstreams1025DeepLinksAndSpeechQueriesAreRefused() {
+    val root =
+      manifest(
+        """<queries>
+             <intent><action android:name="android.speech.RecognitionService" /></intent>
+             <intent><action android:name="android.speech.tts.engine.INSTALL_TTS_DATA" /></intent>
+           </queries>
+           <application>
+             <activity android:name="com.google.ai.edge.gallery.MainActivity" android:exported="true">
+               <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+               <intent-filter><action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" />
+                 <data android:scheme="com.google.ai.edge.gallery" /><data android:scheme="aiedgegallery" /></intent-filter>
+               <intent-filter><action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" />
+                 <data android:scheme="https" android:host="developers.google.com" android:pathPrefix="/edge/gallery/open" /></intent-filter>
+             </activity>
+           </application>"""
+      )
+    val refused =
+      ManifestRules.intentFilterProblems(ManifestRules.intentFilters(root), ApkRules.APPROVED_INTENT_FILTERS)
+        .filter { it.endsWith("is not approved") }
+    assertEquals(refused.toString(), 2, refused.size)
+    assertTrue(refused.toString(), refused.any { "scheme:aiedgegallery" in it })
+    assertTrue(refused.toString(), refused.any { "host:developers.google.com" in it })
+    assertEquals(
+      listOf(
+        "package-visibility entry 'intent action=android.speech.RecognitionService' is not approved",
+        "package-visibility entry 'intent action=android.speech.tts.engine.INSTALL_TTS_DATA' is not approved",
+      ),
+      ManifestRules.queryProblems(ManifestRules.queries(root)),
+    )
+  }
+
   @Test
   fun aNewIntentFilterIsRefused() {
     val root =

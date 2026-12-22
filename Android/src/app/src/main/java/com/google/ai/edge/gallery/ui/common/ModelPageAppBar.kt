@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -98,6 +100,8 @@ fun ModelPageAppBar(
   modelPreparing: Boolean,
   modifier: Modifier = Modifier,
   hideModelSelector: Boolean = false,
+  // Hides the model config button so users can't change model configs or the system prompt.
+  hideConfigButton: Boolean = false,
   useThemeColor: Boolean = false,
   onConfigChanged: (oldConfigValues: Map<String, Any>, newConfigValues: Map<String, Any>) -> Unit =
     { _, _ ->
@@ -112,6 +116,8 @@ fun ModelPageAppBar(
   // Disables the model picker, config and history buttons but, unlike [inProgress], keeps the back
   // button enabled. For example while a task is still starting its own engines.
   actionsDisabled: Boolean = false,
+  // The height of the app bar, for example a shorter one for a screen that needs the room.
+  expandedHeight: Dp = TopAppBarDefaults.TopAppBarExpandedHeight,
 ) {
   var showConfigDialog by remember { mutableStateOf(false) }
   val modelManagerUiState by modelManagerViewModel.uiState.collectAsStateWithLifecycle()
@@ -145,6 +151,7 @@ fun ModelPageAppBar(
     }
 
   CenterAlignedTopAppBar(
+    expandedHeight = expandedHeight,
     title = {
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -162,7 +169,11 @@ fun ModelPageAppBar(
           if (icon != null) {
             Icon(icon, tint = tintColor, modifier = Modifier.size(24.dp), contentDescription = null)
           }
-          Text(task.label, style = MaterialTheme.typography.titleMedium, color = tintColor)
+          Text(
+            task.label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
         }
 
         // Model chips pager.
@@ -195,7 +206,8 @@ fun ModelPageAppBar(
       val downloadSucceeded = curDownloadStatus?.status == ModelDownloadStatusType.SUCCEEDED
       // XR Language Teacher has its own language and teacher settings instead of Model Config.
       val showConfigButton =
-        model.configs.isNotEmpty() &&
+        !hideConfigButton &&
+          model.configs.isNotEmpty() &&
           downloadSucceeded &&
           task.id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER
       Box(modifier = Modifier.size(42.dp), contentAlignment = Alignment.Center) {
@@ -266,7 +278,8 @@ fun ModelPageAppBar(
   val downloadSucceededForOnboarding =
     curDownloadStatus?.status == ModelDownloadStatusType.SUCCEEDED
   val configButtonReadyForOnboarding =
-    model.configs.isNotEmpty() &&
+    !hideConfigButton &&
+      model.configs.isNotEmpty() &&
       downloadSucceededForOnboarding &&
       task.id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
       !isModelInitializing &&
@@ -381,6 +394,9 @@ fun TaskConfigDialog(
   val modelConfigs =
     remember(currentConfigs, supportsSpeculativeDecoding, task, model) {
       currentConfigs.toMutableList().apply {
+        if (task.id == BuiltInTaskId.DECISION_LAB) {
+          retainAll { it.key == ConfigKeys.ACCELERATOR }
+        }
         if (task.id != BuiltInTaskId.LLM_TINY_GARDEN) {
           removeIf { it.key == ConfigKeys.RESET_CONVERSATION_TURN_COUNT }
         }
@@ -406,8 +422,11 @@ fun TaskConfigDialog(
       }
     }
   val dialogInitialValues =
-    remember(currentConfigValues, task, model, isAutoCompactEnabled) {
+    remember(currentConfigValues, modelConfigs, task, model, isAutoCompactEnabled) {
       currentConfigValues.toMutableMap().apply {
+        for (config in modelConfigs) {
+          putIfAbsent(config.key.label, config.defaultValue)
+        }
         if (task.isContextCompactSupported(model)) {
           put(ConfigKeys.ENABLE_AUTO_CONTEXT_COMPACT.label, isAutoCompactEnabled)
         }
@@ -439,12 +458,12 @@ fun TaskConfigDialog(
         val key = config.key.label
         val oldValue =
           convertValueToTargetType(
-            value = dialogInitialValues.getValue(key),
+            value = dialogInitialValues[key] ?: config.defaultValue,
             valueType = config.valueType,
           )
         val newValue =
           convertValueToTargetType(
-            value = curConfigValues.getValue(key),
+            value = curConfigValues[key] ?: config.defaultValue,
             valueType = config.valueType,
           )
         if (oldValue != newValue) {

@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,52 +59,50 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.GalleryEvent
 import com.google.ai.edge.gallery.R
-import com.google.ai.edge.gallery.agent.PromptExpander
 import com.google.ai.edge.gallery.common.LOCAL_URL_BASE
 import com.google.ai.edge.gallery.data.AgentSkillsURLs
-import com.google.ai.edge.gallery.phoneagent.confirm.ConfirmToolCallAction
-import com.google.ai.edge.gallery.phoneagent.confirm.ToolCallConfirmationDialog
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.firebaseAnalytics
-import com.google.ai.edge.gallery.skills.formatSelectedSkills
+import com.google.ai.edge.gallery.phoneagent.confirm.ConfirmToolCallAction
+import com.google.ai.edge.gallery.phoneagent.confirm.ToolCallConfirmationDialog
 import com.google.ai.edge.gallery.tools.AskInfoToolAction
 import com.google.ai.edge.gallery.tools.AskMcpToolCallPermissionAction
+import com.google.ai.edge.gallery.tools.AskSensitiveDataPermissionAction
 import com.google.ai.edge.gallery.tools.CallJsToolAction
 import com.google.ai.edge.gallery.tools.PermissionResult
 import com.google.ai.edge.gallery.tools.RequestPermissionToolAction
-import com.google.ai.edge.gallery.tools.SkillProgressToolAction
+import com.google.ai.edge.gallery.tools.SensitiveDataDecision
 import com.google.ai.edge.gallery.ui.common.BaseGalleryWebViewClient
 import com.google.ai.edge.gallery.ui.common.GalleryWebView
+import com.google.ai.edge.gallery.ui.common.WebViewUrlPolicy
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessage
-import com.google.ai.edge.gallery.ui.common.chat.ChatMessageCollapsableProgressPanel
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageImage
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageText
-import com.google.ai.edge.gallery.ui.common.chat.ChatMessageType
 import com.google.ai.edge.gallery.ui.common.chat.ChatMessageWebView
 import com.google.ai.edge.gallery.ui.common.chat.ChatSide
 import com.google.ai.edge.gallery.ui.common.chat.LogMessage
@@ -111,19 +110,21 @@ import com.google.ai.edge.gallery.ui.common.chat.LogMessageLevel
 import com.google.ai.edge.gallery.ui.common.chat.SendMessageTrigger
 import com.google.ai.edge.gallery.ui.common.chat.convertToLitertMessage
 import com.google.ai.edge.gallery.ui.llmchat.LlmChatScreen
-import com.google.ai.edge.gallery.ui.llmchat.LlmChatViewModel
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import java.lang.Exception
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 private const val TAG = "AGAgentChatScreen"
-private val chatViewJavascriptInterface = ChatWebViewJavascriptInterface()
+private const val JS_BRIDGE_NAME = "AiEdgeGallery"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -140,7 +141,7 @@ fun AgentChatScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   agentTools.context = context
-  agentTools.skillsProvider = skillManagerViewModel.skillManager
+  agentTools.skillsProvider = viewModel.conversationSkillsProvider
   agentTools.dataStoreRepository = skillManagerViewModel.skillManager.dataStoreRepository
   agentTools.mcpManagerViewModel = mcpManagerViewModel
   agentTools.taskId = task.id
@@ -154,10 +155,16 @@ fun AgentChatScreen(
   var currentMcpPermissionAction by remember {
     mutableStateOf<AskMcpToolCallPermissionAction?>(null)
   }
+  var currentSensitiveDataPermissionAction by remember {
+    mutableStateOf<AskSensitiveDataPermissionAction?>(null)
+  }
   var askInfoInputValue by remember { mutableStateOf("") }
   var currentConfirmAction by remember { mutableStateOf<ConfirmToolCallAction?>(null) }
   var webViewRef: WebView? by remember { mutableStateOf(null) }
   val chatWebViewClient = remember { ChatWebViewClient(context = context) }
+  val chatViewJavascriptInterface: ChatWebViewJavascriptInterface = remember {
+    ChatWebViewJavascriptInterface()
+  }
   var curSystemPrompt by remember { mutableStateOf(task.defaultSystemPrompt) }
   val systemPromptUpdatedMessage = stringResource(R.string.system_prompt_updated)
   var sendMessageTrigger by remember { mutableStateOf<SendMessageTrigger?>(null) }
@@ -200,26 +207,51 @@ fun AgentChatScreen(
   // Collect UI states from view models. Ensure launched effect is triggered when the UI state is
   // updated.
   val llmChatUiState by viewModel.uiState.collectAsState()
+  val sessionSkillNames by viewModel.sessionSkillNames.collectAsState()
   val modelManagerUiState by modelManagerViewModel.uiState.collectAsState()
   val skillUiState by skillManagerViewModel.uiState.collectAsState()
   val mcpUiState by mcpManagerViewModel.uiState.collectAsState()
 
-  val skillCount = skillUiState.skills.count { it.skill.selected }
+  val skillCount =
+    skillUiState.skills.count { viewModel.isSkillEnabled(it.skill, sessionSkillNames) }
+  val availableSkills =
+    remember(skillUiState.skills) {
+      skillUiState.skills
+        .map { it.skill }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
   val mcpCount = mcpUiState.mcpServers.count { it.mcpServer.enabled }
   val mcpToolsCount =
     mcpUiState.mcpServers
       .filter { it.mcpServer.enabled }
       .sumOf { it.mcpServer.toolsList.count { tool -> tool.enabled } }
 
-  LaunchedEffect(uiSystemPrompt, mcpToolsCount) {
-    curSystemPrompt = getEffectiveBaseSystemPrompt(uiSystemPrompt, mcpToolsCount > 0)
-  }
+  val toolsPrompt = remember(mcpUiState) { mcpManagerViewModel.getToolsPrompt() }
 
   val selectedModel = modelManagerUiState.selectedModel
-  val modelInitStatus by selectedModel.initStatusFlow.collectAsState()
+  val modelInitStatus by selectedModel.initStatusFlow.collectAsStateWithLifecycle()
 
-  DisposableEffect(selectedModel.name, task.id) {
-    if (selectedModel.setupAgentSkillTopK()) {
+  LaunchedEffect(uiSystemPrompt, mcpToolsCount, selectedModel.isAiCore) {
+    curSystemPrompt =
+      if (selectedModel.isAiCore) {
+        resolveAiCoreAgentSystemPrompt(uiSystemPrompt)
+      } else {
+        getEffectiveBaseSystemPrompt(uiSystemPrompt, mcpToolsCount > 0)
+      }
+  }
+
+  LaunchedEffect(curSystemPrompt, toolsPrompt, agentTools, selectedModel.isAiCore) {
+    viewModel.configureAgentSession(
+      baseSystemPrompt = curSystemPrompt,
+      toolsPrompt = if (selectedModel.isAiCore) "" else toolsPrompt,
+      actionChannel = if (selectedModel.isAiCore) null else agentTools.sendActionChannel,
+    )
+  }
+
+  DisposableEffect(selectedModel.name, selectedModel.isAiCore, task.id) {
+    // Preserve allowlist topK for chat-only AICore models instead of forcing LiteRT's greedy
+    // topK = 1 override used for tool calling.
+    if (!selectedModel.isAiCore && selectedModel.setupAgentSkillTopK()) {
       modelManagerViewModel.updateConfigValuesUpdateTrigger()
     }
 
@@ -245,15 +277,13 @@ fun AgentChatScreen(
     taskId = BuiltInTaskId.LLM_AGENT_CHAT,
     navigateUp = navigateUp,
     viewModel = viewModel,
-    skillCount = skillCount,
-    mcpCount = mcpCount,
-    mcpToolsCount = mcpToolsCount,
-    onFirstToken = { model ->
-      scope.launch(Dispatchers.Main) {
-        updateProgressPanel(viewModel = viewModel, model = model, agentTools = agentTools)
-      }
-    },
+    skillCount = if (selectedModel.isAiCore) 0 else skillCount,
+    mcpCount = if (selectedModel.isAiCore) 0 else mcpCount,
+    mcpToolsCount = if (selectedModel.isAiCore) 0 else mcpToolsCount,
     onGenerateResponseDone = { model ->
+      // Skip LiteRT tool result lookups so AICore turns never lazily construct runJsTool or render
+      // stale artifacts from an earlier LiteRT turn.
+      if (model.isAiCore) return@LlmChatScreen
       scope.launch(Dispatchers.Main) {
         // Show any image produced by tools.
         agentTools.resultImageToShow?.let { resultImage ->
@@ -290,74 +320,209 @@ fun AgentChatScreen(
                 iframe = iframe,
                 aspectRatio = aspectRatio,
                 hideSenderLabel = true,
-                allowNetwork = webview.allowNetwork,
+                allowNetwork = webview.allowNetwork, // PhoneAgent fork
               ),
           )
           // Clean up.
           agentTools.resultWebviewToShow = null
         }
-        updateProgressPanel(viewModel = viewModel, model = model, agentTools = agentTools)
       }
     },
-    onResetSessionClickedOverride = { task, _, initialMessages, clearHistory ->
-      resetSessionWithCurrentSkillsAndMcps(
-        viewModel,
-        modelManagerViewModel,
-        skillManagerViewModel,
-        task,
-        curSystemPrompt,
-        agentTools,
-        initialMessages = initialMessages,
-        clearHistory = clearHistory,
-      )
+    onResetSessionClickedOverride = { task, model, initialMessages, clearHistory ->
+      if (model.isAiCore) {
+        resetAiCoreSession(
+          viewModel = viewModel,
+          task = task,
+          model = model,
+          curSystemPrompt = curSystemPrompt,
+          initialMessages = initialMessages,
+          clearHistory = clearHistory,
+        )
+      } else {
+        resetSessionWithCurrentSkillsAndMcps(
+          viewModel,
+          modelManagerViewModel,
+          skillManagerViewModel,
+          task,
+          curSystemPrompt,
+          agentTools,
+          initialMessages = initialMessages,
+          clearHistory = clearHistory,
+        )
+      }
     },
+    availableSkills = if (selectedModel.isAiCore) emptyList() else availableSkills,
     onSkillClicked = { showSkillManagerBottomSheet = true },
     onMcpClicked = { showMcpManagerBottomSheet = true },
     showImagePicker = true,
     showAudioPicker = true,
     showTextFilePicker = true,
-    getActiveSkills = {
-      skillManagerViewModel.getSelectedSkills().map { skill ->
-        skillManagerViewModel.getSkillShortId(skill)
+    getActiveSkills = { input ->
+      if (selectedModel.isAiCore) {
+        emptyList()
+      } else {
+        viewModel
+          .effectiveEnabledSkills(
+            skills = skillManagerViewModel.uiState.value.skills.map { it.skill },
+            includingSlashInput = input,
+          )
+          .map { skill -> skillManagerViewModel.getSkillShortId(skill) }
       }
     },
     composableBelowMessageList = { model ->
       val actionChannel = agentTools.receiveActionChannel
-      val doneIcon = ImageVector.vectorResource(R.drawable.skill)
-      // Use rememberUpdatedState to ensure that LaunchedEffect captures the
-      // latest active model when the model is switched during an ongoing skill execution.
-      val currentModel by androidx.compose.runtime.rememberUpdatedState(model)
       LaunchedEffect(actionChannel) {
-        for (action in actionChannel) {
-          Log.d(TAG, "Handling action: $action")
-          when (action) {
-            is SkillProgressToolAction -> {
-              viewModel.updateCollapsableProgressPanelMessage(
-                model = currentModel,
-                title = action.label,
-                inProgress = action.inProgress,
-                doneIcon = doneIcon,
-                addItemTitle = action.addItemTitle,
-                addItemDescription = action.addItemDescription,
-                customData = action.customData,
-              )
-            }
-            is CallJsToolAction -> {
-              val skillName =
-                if (action.url.contains("/skills/")) {
-                  action.url.substringAfter("/skills/").substringBefore("/")
-                } else if (action.url.startsWith(LOCAL_URL_BASE + "/")) {
-                  action.url.substringAfter(LOCAL_URL_BASE + "/").substringBefore("/")
-                } else {
-                  action.url
+        try {
+          for (action in actionChannel) {
+            Log.d(TAG, "Handling action: $action")
+            // Clear preparing on any interactive tool action so the Stop button is not hidden while
+            // waiting on permission, consent, or secret dialogs before ToolProgress is emitted.
+            viewModel.setPreparing(false)
+            when (action) {
+              is CallJsToolAction -> {
+                val skillName =
+                  action.skillName.ifEmpty {
+                    if ("/skills/" in action.url) {
+                      action.url.substringAfter("/skills/").substringBefore("/")
+                    } else if (action.url.startsWith(LOCAL_URL_BASE + "/")) {
+                      action.url.substringAfter(LOCAL_URL_BASE + "/").substringBefore("/")
+                    } else {
+                      action.url
+                    }
+                  }
+                val skill = skillManagerViewModel.getSkill(name = skillName)
+                val skillId = skill?.let { skillManagerViewModel.getSkillShortId(it) } ?: "xxxx"
+                val skillOrigin = WebViewUrlPolicy.extractHttpsOrigin(action.url)
+                if (skillOrigin == null) {
+                  Log.w(
+                    TAG,
+                    "Blocked skill execution with invalid or non-HTTPS URL, scheme: ${action.url.toUri().scheme}",
+                  )
+                  action.result.complete("{\"error\": \"Skill URL must be a valid HTTPS URL.\"}")
+                  continue
                 }
-              val skill = skillManagerViewModel.getSkill(name = skillName)
-              val skillId = skill?.let { skillManagerViewModel.getSkillShortId(it) } ?: "xxxx"
-              try {
-                // Set up a safety net timeout so we NEVER hang the chat or tool execution
-                launch {
-                  delay(60000L) // 60 seconds max
-                  if (!action.result.isCompleted) {
+                val activeWebView = webViewRef
+                if (activeWebView == null) {
+                  action.result.complete("{\"error\": \"Skill WebView is not initialized.\"}")
+                  continue
+                }
+                try {
+                  // Lock navigation to the skill's HTTPS origin and attach bridge for this
+                  // invocation.
+                  chatWebViewClient.allowedOrigin = skillOrigin
+                  attachJsBridge(activeWebView, chatViewJavascriptInterface)
+
+                  val completedInTime =
+                    withTimeoutOrNull(60_000L) {
+                      // PhoneAgent fork: apply the skill's "Allow network" switch. The previous
+                      // skill's page is unloaded first so it never runs with the new setting.
+                      val sandbox = chatWebViewClient.sandbox
+                      if (sandbox.allowNetwork != action.allowNetwork) {
+                        suspendCancellableCoroutine<Unit> { continuation ->
+                          continuation.invokeOnCancellation {
+                            chatWebViewClient.setBlankPageListener(null)
+                          }
+                          chatWebViewClient.setBlankPageListener {
+                            chatWebViewClient.setBlankPageListener(null)
+                            if (continuation.isActive) continuation.resume(Unit)
+                          }
+                          activeWebView.loadUrl("about:blank")
+                        }
+                        sandbox.allowNetwork = action.allowNetwork
+                        sandbox.applyTo(activeWebView)
+                      }
+                      sandbox.resetBlockedCount()
+
+                      // Load url.
+                      suspendCancellableCoroutine<Unit> { continuation ->
+                        continuation.invokeOnCancellation {
+                          chatWebViewClient.setPageLoadListener(null)
+                        }
+                        chatWebViewClient.setPageLoadListener {
+                          chatWebViewClient.setPageLoadListener(null)
+                          if (continuation.isActive) {
+                            continuation.resume(Unit)
+                          }
+                        }
+                        Log.d(TAG, "Loading skill page")
+                        activeWebView.loadUrl(action.url)
+                      }
+
+                      val loadedOrigin = WebViewUrlPolicy.extractHttpsOrigin(activeWebView.url)
+                      if (loadedOrigin != skillOrigin) {
+                        Log.w(
+                          TAG,
+                          "Aborting JS execution: loaded origin $loadedOrigin does not match $skillOrigin",
+                        )
+                        action.result.complete(
+                          "{\"error\": \"Skill WebView navigated away from expected origin.\"}"
+                        )
+                      } else {
+                        // Execute JS with a one-shot invocation token gated on the active skill
+                        // origin.
+                        Log.d(TAG, "Start to run js")
+                        val invocationToken = UUID.randomUUID().toString()
+                        chatViewJavascriptInterface.bindInvocation(invocationToken) { result ->
+                          Log.d(TAG, "Got result") // PhoneAgent fork: may hold screen contents.
+                          action.blockedRequests = sandbox.blockedRequests
+                          if (!action.result.complete(result)) {
+                            return@bindInvocation
+                          }
+                          val isSuccess = "\"error\":" !in result
+                          val errorType = if (isSuccess) "" else "js_error"
+                          Log.d(
+                            TAG,
+                            "Analytics: skill_execution, capability_name=${task.id}, skill_name=$skillName, success=$isSuccess, error_type=$errorType",
+                          )
+                          firebaseAnalytics?.logEvent(
+                            GalleryEvent.SKILL_EXECUTION.id,
+                            Bundle().apply {
+                              putString("capability_name", task.id)
+                              putString("skill_name", skillName)
+                              putString("skill_id", skillId)
+                              putBoolean("success", isSuccess)
+                              putString("error_type", errorType)
+                            },
+                          )
+                        }
+
+                        val safeToken = JSONObject.quote(invocationToken)
+                        val safeData = JSONObject.quote(action.data)
+                        val safeSecret = JSONObject.quote(action.secret)
+                        val script =
+                          """
+                        (async function() {
+                            var startTs = Date.now();
+                            while(true) {
+                              if (typeof ai_edge_gallery_get_result === 'function') {
+                                break;
+                              }
+                              await new Promise(resolve=>{
+                                setTimeout(resolve, 100)
+                              });
+                              if (Date.now() - startTs > 10000) {
+                                break;
+                              }
+                            }
+                            try {
+                              var result = await ai_edge_gallery_get_result($safeData, $safeSecret);
+                              AiEdgeGallery.onResultReady($safeToken, String(result ?? ""));
+                            } catch (e) {
+                              AiEdgeGallery.onResultReady(
+                                $safeToken,
+                                JSON.stringify({error: String(e && e.message ? e.message : e)})
+                              );
+                            }
+                        })()
+                        """
+                            .trimIndent()
+                        activeWebView.evaluateJavascript(script, null)
+                        action.result.join()
+                      }
+                      true
+                    }
+
+                  if (completedInTime == null && !action.result.isCompleted) {
                     Log.e(TAG, "JS Execution timed out, completing with error.")
                     Log.d(
                       TAG,
@@ -378,45 +543,13 @@ fun AgentChatScreen(
                       "{\"error\": \"Skill execution timed out. Please check network connection.\"}"
                     )
                   }
-                }
-
-                // PhoneAgent fork: apply the skill's "Allow network" switch. The previous skill's page
-                // is unloaded first so it never runs with the new setting.
-                val sandbox = chatWebViewClient.sandbox
-                if (sandbox.allowNetwork != action.allowNetwork) {
-                  suspendCancellableCoroutine<Unit> { continuation ->
-                    chatWebViewClient.setPageLoadListener {
-                      chatWebViewClient.setPageLoadListener(null)
-                      continuation.resume(Unit)
-                    }
-                    webViewRef?.loadUrl("about:blank")
-                  }
-                  sandbox.allowNetwork = action.allowNetwork
-                  webViewRef?.let { sandbox.applyTo(it) }
-                }
-                sandbox.resetBlockedCount()
-
-                // Load url.
-                suspendCancellableCoroutine<Unit> { continuation ->
-                  chatWebViewClient.setPageLoadListener {
-                    chatWebViewClient.setPageLoadListener(null)
-                    continuation.resume(Unit)
-                  }
-                  Log.d(TAG, "Loading skill page")
-                  webViewRef?.loadUrl(action.url)
-                }
-
-                // Execute JS.
-                Log.d(TAG, "Start to run js")
-                chatViewJavascriptInterface.onResultListener = { result ->
-                  Log.d(TAG, "Got result") // PhoneAgent fork: results can contain screen contents.
-                  action.blockedRequests = sandbox.blockedRequests
-                  action.result.complete(result)
-                  val isSuccess = !result.contains("\"error\":")
-                  val errorType = if (isSuccess) "" else "js_error"
+                } catch (e: CancellationException) {
+                  action.result.cancel(e)
+                  throw e
+                } catch (e: Exception) {
                   Log.d(
                     TAG,
-                    "Analytics: skill_execution, capability_name=${task.id}, skill_name=$skillName, success=$isSuccess, error_type=$errorType",
+                    "Analytics: skill_execution, capability_name=${task.id}, skill_name=$skillName, success=false, error_type=exception",
                   )
                   firebaseAnalytics?.logEvent(
                     GalleryEvent.SKILL_EXECUTION.id,
@@ -424,78 +557,54 @@ fun AgentChatScreen(
                       putString("capability_name", task.id)
                       putString("skill_name", skillName)
                       putString("skill_id", skillId)
-                      putBoolean("success", isSuccess)
-                      putString("error_type", errorType)
+                      putBoolean("success", false)
+                      putString("error_type", "exception")
                     },
                   )
+                  action.result.completeExceptionally(e)
+                } finally {
+                  chatWebViewClient.setPageLoadListener(null)
+                  chatViewJavascriptInterface.clearInvocation()
+                  chatWebViewClient.allowedOrigin = null
+                  activeWebView.removeJavascriptInterface(JS_BRIDGE_NAME)
+                  activeWebView.loadUrl("about:blank")
                 }
-
-                val safeData = JSONObject.quote(action.data)
-                val safeSecret = JSONObject.quote(action.secret)
-                val script =
-                  """
-                  (async function() {
-                      var startTs = Date.now();
-                      while(true) {
-                        if (typeof ai_edge_gallery_get_result === 'function') {
-                          break;
-                        }
-                        await new Promise(resolve=>{
-                          setTimeout(resolve, 100)
-                        });
-                        if (Date.now() - startTs > 10000) {
-                          break;
-                        }
-                      }
-                      var result = await ai_edge_gallery_get_result($safeData, $safeSecret);
-                      AiEdgeGallery.onResultReady(result);
-                  })()
-                  """
-                    .trimIndent()
-                webViewRef?.evaluateJavascript(script, null)
-              } catch (e: Exception) {
-                Log.d(
-                  TAG,
-                  "Analytics: skill_execution, capability_name=${task.id}, skill_name=$skillName, success=false, error_type=exception",
-                )
-                firebaseAnalytics?.logEvent(
-                  GalleryEvent.SKILL_EXECUTION.id,
-                  Bundle().apply {
-                    putString("capability_name", task.id)
-                    putString("skill_name", skillName)
-                    putString("skill_id", skillId)
-                    putBoolean("success", false)
-                    putString("error_type", "exception")
-                  },
-                )
-                action.result.completeExceptionally(e)
+              }
+              is AskInfoToolAction -> {
+                currentAskInfoAction = action
+                askInfoInputValue = "" // Reset input
+                showAskInfoDialog = true
+              }
+              is RequestPermissionToolAction -> {
+                currentPermissionAction = action
+                permissionLauncher.launch(action.permission)
+              }
+              is AskMcpToolCallPermissionAction -> {
+                // Deny a pending prompt that is being replaced before recomposition so its tool
+                // does not wait forever.
+                currentMcpPermissionAction?.result?.complete(PermissionResult.DENY)
+                currentMcpPermissionAction = action
+              }
+              is AskSensitiveDataPermissionAction -> {
+                // Deny a pending prompt that is being replaced, e.g. when two prompts arrive before
+                // recomposition, so its tool does not wait forever.
+                currentSensitiveDataPermissionAction?.result?.complete(SensitiveDataDecision.DENY)
+                currentSensitiveDataPermissionAction = action
+              }
+              is ConfirmToolCallAction -> { // PhoneAgent fork
+                currentConfirmAction?.result?.complete(false)
+                currentConfirmAction = action
               }
             }
-            is AskInfoToolAction -> {
-              currentAskInfoAction = action
-              askInfoInputValue = "" // Reset input
-              showAskInfoDialog = true
-            }
-            is RequestPermissionToolAction -> {
-              currentPermissionAction = action
-              permissionLauncher.launch(action.permission)
-            }
-            is AskMcpToolCallPermissionAction -> {
-              currentMcpPermissionAction = action
-            }
-            is ConfirmToolCallAction -> {
-              currentConfirmAction = action
-            }
           }
+        } finally {
+          currentMcpPermissionAction?.result?.complete(PermissionResult.DENY)
         }
       }
 
       GalleryWebView(
         modifier = Modifier.size(300.dp),
-        onWebViewCreated = { webView ->
-          webViewRef = webView
-          webView.addJavascriptInterface(chatViewJavascriptInterface, "AiEdgeGallery")
-        },
+        onWebViewCreated = { webView -> webViewRef = webView },
         customWebViewClient = chatWebViewClient,
         onConsoleMessage = { consoleMessage ->
           consoleMessage?.let { curConsoleMessage ->
@@ -524,9 +633,9 @@ fun AgentChatScreen(
     },
     allowEditingSystemPrompt = true,
     curSystemPrompt = curSystemPrompt,
+    defaultSystemPrompt = if (selectedModel.isAiCore) "" else task.defaultSystemPrompt,
     onSystemPromptChanged = { newPrompt ->
-      curSystemPrompt = newPrompt
-      viewModel.applySystemPromptChange(
+      viewModel.applyAgentSystemPromptChange(
         task = task,
         model = modelManagerViewModel.uiState.value.selectedModel,
         newPrompt = newPrompt,
@@ -566,70 +675,90 @@ fun AgentChatScreen(
                 modifier = Modifier.padding(top = 12.dp, bottom = 16.dp),
                 textAlign = TextAlign.Center,
               )
-              Text(
-                AnnotatedString.fromHtml(
-                  stringResource(
-                    R.string.agent_skills_intro,
-                    AgentSkillsURLs.REPOSITORY,
-                    AgentSkillsURLs.DISCUSSIONS,
-                    stringResource(R.string.agent_skills),
-                  )
-                ),
-                style =
-                  MaterialTheme.typography.headlineSmall.copy(fontSize = 16.sp, lineHeight = 22.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-              )
+              if (model.isAiCore) {
+                Text(
+                  text = stringResource(R.string.aicore_agent_chat_only_intro),
+                  style =
+                    MaterialTheme.typography.headlineSmall.copy(
+                      fontSize = 16.sp,
+                      lineHeight = 22.sp,
+                    ),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  textAlign = TextAlign.Center,
+                )
+              } else {
+                Text(
+                  AnnotatedString.fromHtml(
+                    stringResource(
+                      R.string.agent_skills_intro,
+                      AgentSkillsURLs.REPOSITORY,
+                      AgentSkillsURLs.DISCUSSIONS,
+                      stringResource(R.string.agent_skills),
+                    )
+                  ),
+                  style =
+                    MaterialTheme.typography.headlineSmall.copy(
+                      fontSize = 16.sp,
+                      lineHeight = 22.sp,
+                    ),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  textAlign = TextAlign.Center,
+                )
+              }
             }
           }
         }
 
-        Row(
-          modifier =
-            Modifier.align(Alignment.BottomCenter)
-              .horizontalScroll(rememberScrollState())
-              .padding(horizontal = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          for (promptChip in getTryOutChips(LocalContext.current)) {
-            if (
-              promptChip.skillName == "learn-something-new" &&
-                selectedModel.name != "Gemma-4-E4B-it"
-            ) {
-              continue
-            }
-            FilledTonalButton(
-              enabled =
-                initStatus is Model.InitializationStatus.Initialized && !uiState.isResettingSession,
-              onClick = {
-                // Skill is selected, trigger sending the message.
-                if (skillManagerViewModel.isSkillSelected(promptChip.skillName)) {
-                  sendMessageTrigger =
-                    SendMessageTrigger(
-                      model = model,
-                      messages =
-                        listOf(ChatMessageText(content = promptChip.prompt, side = ChatSide.USER)),
+        if (!model.isAiCore) {
+          Row(
+            modifier =
+              Modifier.align(Alignment.BottomCenter)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            for (promptChip in getTryOutChips(LocalContext.current)) {
+              if (
+                promptChip.skillName == "learn-something-new" &&
+                  selectedModel.name != "Gemma-4-E4B-it"
+              ) {
+                continue
+              }
+              FilledTonalButton(
+                enabled =
+                  initStatus is Model.InitializationStatus.Initialized &&
+                    !uiState.isResettingSession,
+                onClick = {
+                  // Skill is selected, trigger sending the message.
+                  val chipSkill = skillManagerViewModel.getSkill(promptChip.skillName)
+                  if (chipSkill != null && viewModel.isSkillEnabled(chipSkill, sessionSkillNames)) {
+                    sendMessageTrigger =
+                      SendMessageTrigger(
+                        model = model,
+                        messages =
+                          listOf(ChatMessageText(content = promptChip.prompt, side = ChatSide.USER)),
+                      )
+                    firebaseAnalytics?.logEvent(
+                      GalleryEvent.BUTTON_CLICKED.id,
+                      Bundle().apply {
+                        putString("event_type", "agent_skills_prompt_chip")
+                        putString("button_id", promptChip.label)
+                      },
                     )
-                  firebaseAnalytics?.logEvent(
-                    GalleryEvent.BUTTON_CLICKED.id,
-                    Bundle().apply {
-                      putString("event_type", "agent_skills_prompt_chip")
-                      putString("button_id", promptChip.label)
-                    },
-                  )
-                }
-                // Skill is not selected, show alert dialog.
-                else {
-                  disabledSkillName = promptChip.skillName
-                  showAlertForDisabledSkill = true
-                }
-              },
-              contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
-              Icon(promptChip.icon, contentDescription = null, modifier = Modifier.size(20.dp))
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(promptChip.label)
+                  }
+                  // Skill is not selected, show alert dialog.
+                  else {
+                    disabledSkillName = promptChip.skillName
+                    showAlertForDisabledSkill = true
+                  }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp),
+              ) {
+                Icon(promptChip.icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(promptChip.label)
+              }
             }
           }
         }
@@ -658,28 +787,41 @@ fun AgentChatScreen(
     )
   }
 
-  if (currentMcpPermissionAction != null) {
-    val action = currentMcpPermissionAction!!
+  currentMcpPermissionAction?.let { action ->
+    // If the screen goes away before the user answers, deny so that the waiting tool does not
+    // block forever. Completing an already completed action is a no-op.
+    DisposableEffect(action) { onDispose { action.result.complete(PermissionResult.DENY) } }
     McpToolCallPermissionDialog(
+      serverUrl = action.serverUrl,
       toolName = action.toolName,
       argument = action.argument,
       onResult = { result ->
-        action.result.complete(result)
-        // PhoneAgent fork: the dialog no longer offers "Always allow"; every call is confirmed.
-        if (result == PermissionResult.ALWAYS_ALLOW) {
-          val serverState =
-            mcpManagerViewModel.uiState.value.mcpServers.find { serverState ->
-              serverState.mcpServer.toolsList.any { it.name == action.toolName }
-            }
-          serverState?.mcpServer?.url?.let { url ->
-            mcpManagerViewModel.setMcpToolAlwaysAllow(
-              url = url,
-              toolName = action.toolName,
-              alwaysAllow = true,
-            )
-          }
+        if (currentMcpPermissionAction !== action || action.result.isCompleted) {
+          return@McpToolCallPermissionDialog
         }
+        // PhoneAgent fork: the dialog no longer offers "Always allow"; every call is confirmed.
+        if (result == PermissionResult.ALWAYS_ALLOW && action.serverUrl.isNotEmpty()) {
+          mcpManagerViewModel.setMcpToolAlwaysAllow(
+            url = action.serverUrl,
+            toolName = action.toolName,
+            alwaysAllow = true,
+          )
+        }
+        action.result.complete(result)
         currentMcpPermissionAction = null
+      },
+    )
+  }
+
+  currentSensitiveDataPermissionAction?.let { action ->
+    // If the screen goes away before the user answers, deny so that the waiting tool does not
+    // block forever. Completing an already completed action is a no-op.
+    DisposableEffect(action) { onDispose { action.result.complete(SensitiveDataDecision.DENY) } }
+    SensitiveDataPermissionDialog(
+      request = action.request,
+      onResult = { decision ->
+        action.result.complete(decision)
+        currentSensitiveDataPermissionAction = null
       },
     )
   }
@@ -700,6 +842,8 @@ fun AgentChatScreen(
     SkillManagerBottomSheet(
       agentTools = agentTools,
       skillManagerViewModel = skillManagerViewModel,
+      sessionSkillNames = sessionSkillNames,
+      onSessionSkillNamesChanged = { viewModel.setSessionSkillNames(it) },
       onDismiss = { selectedSkillsChanged ->
         // Hide sheet.
         showSkillManagerBottomSheet = false
@@ -707,6 +851,10 @@ fun AgentChatScreen(
         // Reset session when selected skills changed.
         if (selectedSkillsChanged) {
           Log.d(TAG, "Selected skill changed. Resetting conversation.")
+          val preserveSessionSkills =
+            viewModel.reconcileSessionSkillsAfterSheetDismiss(
+              skillManagerViewModel.uiState.value.skills.map { it.skill }
+            )
           resetSessionWithCurrentSkillsAndMcps(
             viewModel,
             modelManagerViewModel,
@@ -714,6 +862,7 @@ fun AgentChatScreen(
             task,
             curSystemPrompt,
             agentTools,
+            preserveSessionSkills = preserveSessionSkills,
           )
         }
       },
@@ -773,48 +922,8 @@ fun AgentChatScreen(
   }
 }
 
-private fun updateProgressPanel(viewModel: LlmChatViewModel, model: Model, agentTools: AgentTools) {
-  // Update status.
-  val lastProgressPanelMessage =
-    viewModel.getLastMessageWithType(
-      model = model,
-      type = ChatMessageType.COLLAPSABLE_PROGRESS_PANEL,
-    )
-  if (
-    lastProgressPanelMessage != null &&
-      lastProgressPanelMessage is ChatMessageCollapsableProgressPanel
-  ) {
-    if (lastProgressPanelMessage.title.startsWith("Loading")) {
-      agentTools.sendToolAction(
-        SkillProgressToolAction(
-          label = lastProgressPanelMessage.title.replace("Loading", "Loaded"),
-          inProgress = false,
-        )
-      )
-    } else if (lastProgressPanelMessage.title.startsWith("Calling")) {
-      agentTools.sendToolAction(
-        SkillProgressToolAction(
-          label = lastProgressPanelMessage.title.replace("Calling", "Called"),
-          inProgress = false,
-        )
-      )
-    } else if (lastProgressPanelMessage.title.startsWith("Executing")) {
-      agentTools.sendToolAction(
-        SkillProgressToolAction(
-          label = lastProgressPanelMessage.title.replace("Executing", "Executed"),
-          inProgress = false,
-        )
-      )
-    } else {
-      agentTools.sendToolAction(
-        SkillProgressToolAction(label = lastProgressPanelMessage.title, inProgress = false)
-      )
-    }
-  }
-}
-
 private fun resetSessionWithCurrentSkillsAndMcps(
-  viewModel: LlmChatViewModel,
+  viewModel: AgentChatViewModel,
   modelManagerViewModel: ModelManagerViewModel,
   skillManagerViewModel: SkillManagerViewModel,
   task: Task,
@@ -823,24 +932,24 @@ private fun resetSessionWithCurrentSkillsAndMcps(
   onDone: (Model) -> Unit = {},
   initialMessages: List<ChatMessage> = listOf(),
   clearHistory: Boolean = true,
+  preserveSessionSkills: Boolean = false,
 ) {
+  val shouldClearConversationState = clearHistory && !preserveSessionSkills
+  if (shouldClearConversationState) {
+    viewModel.resetConversationSkills()
+  }
   val model = modelManagerViewModel.uiState.value.selectedModel
   val litertMessages = initialMessages.mapNotNull { convertToLitertMessage(it) }
   val toolsPrompt = agentTools.mcpManagerViewModel.getToolsPrompt()
-  val actualSystemPrompt = getEffectiveBaseSystemPrompt(curSystemPrompt, toolsPrompt.isNotEmpty())
 
   val selectedSkills =
-    runBlocking(Dispatchers.Default) { skillManagerViewModel.skillManager.getAvailableSkills() }
+    runBlocking(Dispatchers.Default) { agentTools.skillsProvider.getAvailableSkills() }
   val finalSystemPrompt =
-    PromptExpander()
-      .formatSystemInstructions(
-        template = actualSystemPrompt,
-        substitutions =
-          mapOf(
-            "___SKILLS___" to formatSelectedSkills(selectedSkills),
-            "___TOOLS___" to toolsPrompt,
-          ),
-      )
+    formatAgentSystemInstructions(
+      baseSystemPrompt = curSystemPrompt,
+      availableSkills = selectedSkills,
+      toolsPrompt = toolsPrompt,
+    )
 
   viewModel.resetSession(
     task = task,
@@ -853,27 +962,115 @@ private fun resetSessionWithCurrentSkillsAndMcps(
     enableConversationConstrainedDecoding = true,
     initialMessages = litertMessages,
     clearHistory = clearHistory,
+    clearConversationState = shouldClearConversationState,
   )
 }
 
-class ChatWebViewJavascriptInterface {
-  var onResultListener: ((String) -> Unit)? = null
+/**
+ * Resets an AICore Agent Skills session without loading LiteRT skills, MCP tool prompts, or running
+ * [formatAgentSystemInstructions]. Restored [initialMessages] are forwarded so `AICoreModelHelper`
+ * seeds its chat history directly.
+ */
+private fun resetAiCoreSession(
+  viewModel: AgentChatViewModel,
+  task: Task,
+  model: Model,
+  curSystemPrompt: String,
+  initialMessages: List<ChatMessage>,
+  clearHistory: Boolean,
+) {
+  val litertMessages = initialMessages.mapNotNull { convertToLitertMessage(it) }
+  viewModel.resetSession(
+    task = task,
+    model = model,
+    systemInstruction = resolveAiCoreAgentSystemPrompt(curSystemPrompt).ifEmpty { null },
+    supportImage = model.supportImage,
+    supportAudio = model.supportAudio,
+    enableConversationConstrainedDecoding = false,
+    initialMessages = litertMessages,
+    clearHistory = clearHistory,
+  )
+}
+
+private fun attachJsBridge(webView: WebView, jsInterface: ChatWebViewJavascriptInterface) {
+  webView.addJavascriptInterface(jsInterface, JS_BRIDGE_NAME)
+}
+
+internal class ChatWebViewJavascriptInterface {
+  private data class PendingInvocation(val token: String, val listener: (String) -> Unit)
+
+  private val pendingInvocation = AtomicReference<PendingInvocation?>(null)
+
+  fun bindInvocation(token: String, listener: (String) -> Unit) {
+    pendingInvocation.set(PendingInvocation(token = token, listener = listener))
+  }
+
+  fun clearInvocation() {
+    pendingInvocation.set(null)
+  }
 
   @JavascriptInterface
-  fun onResultReady(result: String) {
-    onResultListener?.invoke(result)
+  fun onResultReady(token: String, result: String) {
+    val current = pendingInvocation.get()
+    if (token.isNotEmpty() && current != null && current.token == token) {
+      if (pendingInvocation.compareAndSet(current, null)) {
+        current.listener.invoke(result)
+      }
+    } else {
+      Log.w(TAG, "Rejected JS bridge callback with mismatched invocation token.")
+    }
   }
 }
 
-class ChatWebViewClient(val context: Context) : BaseGalleryWebViewClient(context = context) {
-  private var onPageLoaded: (() -> Unit)? = null
+internal class ChatWebViewClient(context: Context) : BaseGalleryWebViewClient(context = context) {
+  @Volatile private var onPageLoaded: (() -> Unit)? = null
+  @Volatile var allowedOrigin: String? = null
+  @Volatile private var onBlankPage: (() -> Unit)? = null // PhoneAgent fork
+
+  /** PhoneAgent fork: called once the previous skill's page is gone. */
+  fun setBlankPageListener(listener: (() -> Unit)?) {
+    onBlankPage = listener
+  }
 
   fun setPageLoadListener(listener: (() -> Unit)?) {
     onPageLoaded = listener
   }
 
+  override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+    if (super.shouldOverrideUrlLoading(view, request)) {
+      return true
+    }
+    return isCrossOriginNavigationBlocked(request?.url?.toString())
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+    @Suppress("DEPRECATION")
+    if (super.shouldOverrideUrlLoading(view, url)) {
+      return true
+    }
+    return isCrossOriginNavigationBlocked(url)
+  }
+
+  private fun isCrossOriginNavigationBlocked(targetUrl: String?): Boolean {
+    val expectedOrigin = allowedOrigin
+    val targetOrigin = WebViewUrlPolicy.extractHttpsOrigin(targetUrl)
+    if (expectedOrigin == null || targetOrigin != expectedOrigin) {
+      Log.w(
+        TAG,
+        "Blocked skill WebView navigation from expected origin $expectedOrigin to $targetOrigin",
+      )
+      return true
+    }
+    return false
+  }
+
   override fun onPageFinished(view: WebView?, url: String?) {
     super.onPageFinished(view, url)
+    if (url == "about:blank") {
+      onBlankPage?.invoke() // PhoneAgent fork
+      return
+    }
     Log.d(TAG, "page loaded")
     onPageLoaded?.invoke()
   }

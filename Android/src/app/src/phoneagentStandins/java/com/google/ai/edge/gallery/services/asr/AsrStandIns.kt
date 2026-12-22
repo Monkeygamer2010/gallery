@@ -38,6 +38,9 @@ enum class AsrEngineType {
   SPEECH_PROCESSOR,
 }
 
+/** Language packs of the system recognizer. Nothing in this build asks for them (always null). */
+class SystemSpeechLanguageSupport private constructor()
+
 /** Never starts a recognizer. */
 class SystemSpeechAsrService(context: Context)
 

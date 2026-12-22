@@ -35,6 +35,7 @@ import androidx.lifecycle.ViewModel
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelDownloadStatus
 import com.google.ai.edge.gallery.data.ModelSelectionConfig
+import com.google.ai.edge.gallery.data.ModelSelectionSection
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
@@ -194,6 +195,13 @@ class SupplementaryModelsViewModel @Inject constructor() : ViewModel() {
 interface ModelSelectionHost
 
 fun ModelManagerViewModel.asModelSelectionHost(): ModelSelectionHost = object : ModelSelectionHost {}
+
+/** Offers nothing, so no section of a selection config is ever visible. */
+fun candidatesFor(
+  section: ModelSelectionSection,
+  task: Task,
+  modelManagerUiState: ModelManagerUiState,
+): List<Model> = emptyList()
 
 /** Complete, so a task is never sent to the selection screen. */
 fun ModelSelectionHost.isSavedModelSelectionComplete(

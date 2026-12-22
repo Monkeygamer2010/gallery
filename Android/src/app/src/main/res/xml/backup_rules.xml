@@ -20,8 +20,10 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Exclude large device-bound on-device inference cache directory from Auto Backup. -->
+    <exclude domain="file" path=".mlkit_prefix_cache/" />
+    <!-- Exclude encrypted UserData DataStore (credentials, secrets, MCP auth, chat sessions) and
+         its atomic-write temp file from Auto Backup; its AndroidKeyStore key is device-bound. -->
+    <exclude domain="file" path="datastore/user_data.pb" />
+    <exclude domain="file" path="datastore/user_data.pb.tmp" />
 </full-backup-content>

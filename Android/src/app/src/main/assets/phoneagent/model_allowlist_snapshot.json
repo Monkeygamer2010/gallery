@@ -96,11 +96,11 @@
       "name": "EmbeddingGemma-2",
       "modelId": "litert-community/embeddinggemma-2-740m-litert-lm",
       "modelFile": "embeddinggemma-2-740m.litertlm",
-      "description": "A variant of EmbeddingGemma 2 ready for deployment on Android using MediaPipe [UniversalEmbedder](https://developers.google.com/edge/mediapipe/solutions/retrieval/universal_embedder) and [SemanticRetriever](https://developers.google.com/edge/mediapipe/solutions/retrieval/semantic_retriever). It is a multimodal embedding model with image, audio, video, and text understanding.",
+      "description": "A variant of EmbeddingGemma 2 ready for deployment on Android using MediaPipe [UniversalEmbedder](https://developers.google.com/edge/mediapipe/solutions/retrieval/universal_embedder), [SemanticRetriever](https://developers.google.com/edge/mediapipe/solutions/retrieval/semantic_retriever), and [DecisionMaker](https://developers.google.com/edge/mediapipe/solutions/decision/decision_maker). It is a multimodal embedding model with image, audio, video, and text understanding.",
       "sizeInBytes": 484622336,
       "commitHash": "86b903a293f96d042bb92e1b7af333d94114458f",
-      "taskTypes": ["smart_album", "video_moment_finder"],
-      "bestForTaskTypes": ["smart_album", "video_moment_finder"],
+      "taskTypes": ["smart_album", "video_moment_finder", "decision_lab"],
+      "bestForTaskTypes": ["smart_album", "video_moment_finder", "decision_lab"],
       "extraDataFiles": [
         {
           "name": "sample images",
@@ -171,40 +171,6 @@
       },
       "taskTypes": ["llm_chat", "llm_prompt_lab"],
       "bestForTaskTypes": ["llm_chat", "llm_prompt_lab"]
-    },
-    {
-      "name": "Qwen2.5-1.5B-Instruct",
-      "modelId": "litert-community/Qwen2.5-1.5B-Instruct",
-      "modelFile": "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
-      "description": "A variant of [Qwen/Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md).",
-      "sizeInBytes": 1597922856,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "5e6e7a58d03777898b31330a15d2e0a5a9107de3",
-      "defaultConfig": {
-        "topK": 20,
-        "topP": 0.8,
-        "temperature": 0.7,
-        "maxTokens": 4096,
-        "accelerators": "gpu,cpu"
-      },
-      "taskTypes": ["llm_chat", "llm_prompt_lab"]
-    },
-    {
-      "name": "DeepSeek-R1-Distill-Qwen-1.5B",
-      "modelId": "litert-community/DeepSeek-R1-Distill-Qwen-1.5B",
-      "modelFile": "DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm",
-      "description": "A variant of [deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B](https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md).",
-      "sizeInBytes": 1833451520,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "e34bb88632342d1f9640bad579a45134eb1cf988",
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 1.0,
-        "maxTokens": 4096,
-        "accelerators": "gpu,cpu"
-      },
-      "taskTypes": ["llm_chat", "llm_prompt_lab"]
     },
     {
       "name": "TinyGarden-270M",

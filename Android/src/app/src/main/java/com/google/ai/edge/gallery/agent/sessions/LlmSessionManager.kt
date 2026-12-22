@@ -99,15 +99,6 @@ interface LlmSessionManager {
   )
 
   /**
-   * Registers the configuration to use for [sessionId] and sets it as [activeSessionId] without
-   * resetting the conversation on the model.
-   *
-   * @param sessionId The session identifier to register.
-   * @param config The [SessionConfig] to associate with [sessionId].
-   */
-  fun setSessionConfig(sessionId: String, config: SessionConfig)
-
-  /**
    * Lists metadata for all persisted chat sessions.
    *
    * @param taskId Optional task ID filter. If null, returns sessions across all tasks.
@@ -126,22 +117,29 @@ interface LlmSessionManager {
   suspend fun clearAllSessions()
 
   /**
-   * Saves/updates the entire message history for a given session.
+   * Saves/updates the entire message history and optional per-session enabled skill names for a
+   * given session.
    *
    * The session ID identifies the conversation history independently of the model. The optional
    * [originalModel] records the model currently or originally associated with this snapshot for
    * display or metadata purposes, but does not constrain the session to that model.
    *
+   * Passing `null` for [enabledSkillNames] preserves any existing snapshot on the session (or
+   * leaves it unset for new or non-skill sessions), whereas an empty list explicitly saves an empty
+   * snapshot.
+   *
    * @param sessionId The session identifier.
    * @param messages The complete list of messages in protobuf format to persist.
    * @param originalModel Optional name of the model associated with the session snapshot.
    * @param taskId Optional task ID associated with the session.
+   * @param enabledSkillNames Optional list of skill names enabled for this session.
    */
   suspend fun saveSessionHistory(
     sessionId: String,
     messages: List<ChatMessageProto>,
     originalModel: String? = null,
     taskId: String? = null,
+    enabledSkillNames: List<String>? = null,
   )
 
   /**

@@ -56,6 +56,8 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -66,7 +68,71 @@ import kotlinx.serialization.json.jsonObject
 
 private const val TAG = "AGUtils"
 
-const val LOCAL_URL_BASE = "https://appassets.androidplatform.net"
+const val LOCAL_URL_HOST = "appassets.androidplatform.net"
+const val LOCAL_URL_BASE = "https://$LOCAL_URL_HOST"
+const val IMPORTED_SKILLS_HOST_SUFFIX = ".skills.$LOCAL_URL_HOST"
+private const val DEFAULT_HTTPS_PORT = 443
+
+/**
+ * Extracts a normalized `https://host` (or `https://host:port` for non-default ports) origin from
+ * [url], or returns `null` if [url] is null, malformed, does not use the `https` scheme, or
+ * contains a backslash, control character, or user-info component.
+ *
+ * Backslashes and user info are rejected because `android.net.Uri` and Chromium parse them
+ * differently (Chromium treats `\` as `/` in `https:` URLs), so the host parsed here could
+ * otherwise differ from the host the WebView actually connects to.
+ */
+fun extractHttpsOrigin(url: String?): String? {
+  if (url.isNullOrEmpty() || url.any { ch -> ch == '\\' || ch.code < 0x20 || ch.code == 0x7F }) {
+    return null
+  }
+  val uri = url.toUri()
+  val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+  if (scheme != "https" || uri.userInfo != null) return null
+  val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+  return if (uri.port != -1 && uri.port != DEFAULT_HTTPS_PORT) {
+    "$scheme://$host:${uri.port}"
+  } else {
+    "$scheme://$host"
+  }
+}
+
+/** Returns `true` if [host] is [LOCAL_URL_HOST] or any subdomain of it. */
+fun isLocalAppAssetHost(host: String?): Boolean {
+  val normalizedHost = host?.lowercase(Locale.ROOT) ?: return false
+  return normalizedHost == LOCAL_URL_HOST || normalizedHost.endsWith(".$LOCAL_URL_HOST")
+}
+
+/**
+ * Returns the deterministic isolated hostname for a locally imported skill directory
+ * [skillDirName].
+ */
+fun getImportedSkillHost(skillDirName: String): String {
+  val digest = MessageDigest.getInstance("SHA-256")
+  val hashBytes = digest.digest(skillDirName.toByteArray(Charsets.UTF_8))
+  val hexPrefix = hashBytes.take(16).joinToString("") { "%02x".format(Locale.ROOT, it) }
+  return "skill-$hexPrefix$IMPORTED_SKILLS_HOST_SUFFIX"
+}
+
+/**
+ * Returns the origin (`https://...`) used to serve local skill files for [importDirName], or `null`
+ * if [importDirName] is invalid.
+ *
+ * Built-in APK asset skills (`assets/...`) are served on [LOCAL_URL_BASE]. Locally imported or
+ * user-created skills (`skills/<dirName>`) are each assigned a deterministic per-skill subdomain
+ * origin under [IMPORTED_SKILLS_HOST_SUFFIX] so they cannot share Web Storage (`localStorage`,
+ * `IndexedDB`, etc.) with built-in skills or with each other.
+ */
+fun getLocalSkillUrlBase(importDirName: String): String? {
+  if (importDirName.startsWith("assets/")) {
+    return LOCAL_URL_BASE
+  }
+  val skillDirName = importDirName.removePrefix("skills/").substringBefore("/")
+  if (skillDirName.isEmpty() || skillDirName == "." || skillDirName == "..") {
+    return null
+  }
+  return "https://${getImportedSkillHost(skillDirName)}"
+}
 
 /**
  * Parser for [convertStringToJsonObject].
@@ -398,21 +464,186 @@ fun readFileToByteBuffer(file: File): ByteBuffer? {
   }
 }
 
-fun isPixel10(): Boolean {
-  return Build.MODEL != null && Build.MODEL.lowercase().contains("pixel 10")
-}
+private const val FEATURE_PIXEL_EXPERIENCE = "com.google.android.feature.PIXEL_EXPERIENCE"
+private const val FEATURE_PIXEL_2024_EXPERIENCE = "com.google.android.feature.PIXEL_2024_EXPERIENCE"
+private const val FEATURE_PIXEL_2025_MIDYEAR_EXPERIENCE =
+  "com.google.android.feature.PIXEL_2025_MIDYEAR_EXPERIENCE"
+private const val FEATURE_PIXEL_2025_EXPERIENCE = "com.google.android.feature.PIXEL_2025_EXPERIENCE"
+private const val FEATURE_PIXEL_2026_MIDYEAR_EXPERIENCE =
+  "com.google.android.feature.PIXEL_2026_MIDYEAR_EXPERIENCE"
+private const val FEATURE_PIXEL_2026_EXPERIENCE = "com.google.android.feature.PIXEL_2026_EXPERIENCE"
+private const val FEATURE_PIXEL_2027_MIDYEAR_EXPERIENCE =
+  "com.google.android.feature.PIXEL_2027_MIDYEAR_EXPERIENCE"
+private const val FEATURE_PIXEL_2027_EXPERIENCE = "com.google.android.feature.PIXEL_2027_EXPERIENCE"
 
-fun isPixel11(): Boolean {
-  return Build.MODEL != null && Build.MODEL.lowercase().contains("pixel 11")
+private val ALL_PIXEL_EXPERIENCE_FEATURES =
+  listOf(
+    FEATURE_PIXEL_EXPERIENCE,
+    FEATURE_PIXEL_2024_EXPERIENCE,
+    FEATURE_PIXEL_2025_MIDYEAR_EXPERIENCE,
+    FEATURE_PIXEL_2025_EXPERIENCE,
+    FEATURE_PIXEL_2026_MIDYEAR_EXPERIENCE,
+    FEATURE_PIXEL_2026_EXPERIENCE,
+    FEATURE_PIXEL_2027_MIDYEAR_EXPERIENCE,
+    FEATURE_PIXEL_2027_EXPERIENCE,
+  )
+
+private fun hasAnyPixelExperienceFeature(context: Context): Boolean {
+  val pm = context.packageManager
+  return ALL_PIXEL_EXPERIENCE_FEATURES.any(pm::hasSystemFeature)
 }
 
 /**
- * Returns the base directory for storing models. On Pixel 11 with "CD1A" builds, internal app
- * storage (filesDir) is used to avoid FUSE filesystem DMA mapping issues.
+ * Matches a Pixel generation by checking `PIXEL_*_EXPERIENCE` system features first and falling
+ * back to `Build.MODEL` when no experience features are present (for example when [context] is
+ * null, or on emulators/AOSP builds).
+ *
+ * Experience features are preferred over `Build.MODEL` because pre-release Pixel devices often
+ * report internal codenames in `Build.MODEL` rather than marketing names, whereas Pixel system
+ * images always bake in cumulative `PIXEL_*_EXPERIENCE` flags. Each generation inherits earlier
+ * flags and adds its own, so a device matches when it has [requiredFeature] and none of
+ * [excludedFeatures].
+ */
+private fun matchesPixelGeneration(
+  context: Context?,
+  requiredFeature: String,
+  excludedFeatures: List<String>,
+  modelPredicate: (String) -> Boolean,
+): Boolean {
+  if (context != null && hasAnyPixelExperienceFeature(context)) {
+    val pm = context.packageManager
+    return pm.hasSystemFeature(requiredFeature) && excludedFeatures.none(pm::hasSystemFeature)
+  }
+  val model = Build.MODEL?.lowercase(Locale.ROOT) ?: return false
+  return modelPredicate(model)
+}
+
+private fun isSocModel(socModel: String): Boolean =
+  Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+    Build.SOC_MODEL.equals(socModel, ignoreCase = true)
+
+/** Returns true on Pixel 9 flagship devices (excluding Pixel 9a). */
+fun isPixel9(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2024_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2025_MIDYEAR_EXPERIENCE, FEATURE_PIXEL_2025_EXPERIENCE),
+  ) { model ->
+    "pixel 9" in model && "pixel 9a" !in model
+  }
+
+/** Returns true on Pixel 9a devices. */
+fun isPixel9a(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2025_MIDYEAR_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2025_EXPERIENCE),
+  ) { model ->
+    "pixel 9a" in model
+  }
+
+/** Returns true on Pixel 10 flagship devices (excluding Pixel 10a). */
+fun isPixel10(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2025_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2026_MIDYEAR_EXPERIENCE, FEATURE_PIXEL_2026_EXPERIENCE),
+  ) { model ->
+    "pixel 10" in model && "pixel 10a" !in model
+  }
+
+/** Returns true on Pixel 10a devices. */
+fun isPixel10a(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2026_MIDYEAR_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2026_EXPERIENCE),
+  ) { model ->
+    "pixel 10a" in model
+  }
+
+/** Returns true on Pixel 11 flagship devices (excluding Pixel 11a). */
+fun isPixel11(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2026_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2027_MIDYEAR_EXPERIENCE, FEATURE_PIXEL_2027_EXPERIENCE),
+  ) { model ->
+    "pixel 11" in model && "pixel 11a" !in model
+  }
+
+/** Returns true on Pixel 11a devices. */
+fun isPixel11a(context: Context? = null): Boolean =
+  matchesPixelGeneration(
+    context = context,
+    requiredFeature = FEATURE_PIXEL_2027_MIDYEAR_EXPERIENCE,
+    excludedFeatures = listOf(FEATURE_PIXEL_2027_EXPERIENCE),
+  ) { model ->
+    "pixel 11a" in model
+  }
+
+private fun matchesTensorGeneration(
+  context: Context?,
+  socModel: String,
+  matchesPixel: Boolean,
+): Boolean =
+  matchesPixel ||
+    ((context == null || !hasAnyPixelExperienceFeature(context)) && isSocModel(socModel))
+
+/** Returns true on Tensor G4 devices (Pixel 9, Pixel 9a, and Pixel 10a). */
+fun isTensorG4(context: Context? = null): Boolean =
+  matchesTensorGeneration(
+    context = context,
+    socModel = "Tensor G4",
+    matchesPixel = isPixel9(context) || isPixel9a(context) || isPixel10a(context),
+  )
+
+/** Returns true on Tensor G5 devices (Pixel 10 family, excluding Pixel 10a). */
+fun isTensorG5(context: Context? = null): Boolean =
+  matchesTensorGeneration(
+    context = context,
+    socModel = "Tensor G5",
+    matchesPixel = isPixel10(context),
+  )
+
+/** Returns true on Tensor G6 devices (Pixel 11 and Pixel 11a). */
+fun isTensorG6(context: Context? = null): Boolean =
+  matchesTensorGeneration(
+    context = context,
+    socModel = "Tensor G6",
+    matchesPixel = isPixel11(context) || isPixel11a(context),
+  )
+
+/**
+ * Returns the lowercase SoC identifier used to look up `socToModelFiles` entries. On Pixel devices
+ * where `Build.SOC_MODEL` may differ from the canonical Tensor generation name, this falls back to
+ * the Pixel Experience feature / model checks used by [isTensorG4], [isTensorG5], and [isTensorG6].
+ */
+fun resolveEffectiveSoc(context: Context? = null, fallbackSoc: String = ""): String =
+  when {
+    isTensorG4(context) -> "tensor g4"
+    isTensorG5(context) -> "tensor g5"
+    isTensorG6(context) -> "tensor g6"
+    fallbackSoc.isNotEmpty() -> fallbackSoc.lowercase(Locale.ROOT)
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Build.SOC_MODEL.lowercase(Locale.ROOT)
+    else -> ""
+  }
+
+/**
+ * Returns the base directory for storing models. On Pixel 11 with "CD1A" builds and Tensor G5/G6
+ * (Pixel 10/11) devices with "CP4A" builds, internal app storage (filesDir) is used to avoid FUSE
+ * filesystem issues when loading large model buffers.
  */
 fun getModelStorageDir(context: Context): File {
-  val isCd1aBuild = Build.ID != null && Build.ID.startsWith("CD1A")
-  return if (isPixel11() && isCd1aBuild) {
+  val buildId = Build.ID
+  val useInternalStorage =
+    when {
+      buildId == null -> false
+      buildId.startsWith("CD1A") -> isPixel11(context)
+      buildId.startsWith("CP4A") -> isTensorG5(context) || isTensorG6(context)
+      else -> false
+    }
+  return if (useInternalStorage) {
     context.filesDir
   } else {
     context.getExternalFilesDir(null) ?: context.filesDir

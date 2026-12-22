@@ -17,7 +17,6 @@
 package com.google.ai.edge.gallery.ui.theme
 
 import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -26,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -151,9 +151,13 @@ data class CustomColors(
   val cameraHudGlowColor: Color = Color.Transparent,
   /** Text and icon color drawn on [cameraHudGlowColor]. */
   val onCameraHudGlowColor: Color = Color.Transparent,
+  /** The colors of the XR Language Teacher `Vocab Popper` and `Buddy Runner` game screens. */
+  val vocabGamePalette: VocabGamePalette = lightVocabGamePalette,
 )
 
-val LocalCustomColors = staticCompositionLocalOf { CustomColors() }
+val LocalCustomColors: ProvidableCompositionLocal<CustomColors> = staticCompositionLocalOf {
+  CustomColors()
+}
 
 val lightCustomColors =
   CustomColors(
@@ -162,36 +166,36 @@ val lightCustomColors =
     taskCardBgColor = surfaceContainerLowestLight,
     taskBgColors =
       listOf(
-        // red
-        Color(0xFFFFF5F5),
-        // green
-        Color(0xFFF4FBF6),
         // blue
         Color(0xFFF1F6FE),
+        // green
+        Color(0xFFF4FBF6),
         // yellow
         Color(0xFFFFFBF0),
+        // red
+        Color(0xFFFFF5F5),
       ),
     taskBgGradientColors =
       listOf(
-        // red
-        listOf(Color(0xFFE25F57), Color(0xFFDB372D)),
-        // green
-        listOf(Color(0xFF41A15F), Color(0xFF128937)),
         // blue
         listOf(Color(0xFF669DF6), Color(0xFF3174F1)),
+        // green
+        listOf(Color(0xFF41A15F), Color(0xFF128937)),
         // yellow
         listOf(Color(0xFFFDD45D), Color(0xFFCAA12A)),
+        // red
+        listOf(Color(0xFFE25F57), Color(0xFFDB372D)),
       ),
     taskIconColors =
       listOf(
-        // red.
-        Color(0xFFDB372D),
-        // green
-        Color(0xFF128937),
         // blue
         Color(0xFF3174F1),
+        // green
+        Color(0xFF128937),
         // yellow
         Color(0xFFCAA12A),
+        // red
+        Color(0xFFDB372D),
       ),
     taskIconShapeBgColor = Color.White,
     homeBottomGradient = listOf(Color(0x00F8F9FF), Color(0xffFFEFC9)),
@@ -236,6 +240,7 @@ val lightCustomColors =
       ),
     cameraHudGlowColor = primaryLight,
     onCameraHudGlowColor = onPrimaryLight,
+    vocabGamePalette = lightVocabGamePalette,
   )
 
 val darkCustomColors =
@@ -245,36 +250,36 @@ val darkCustomColors =
     taskCardBgColor = surfaceContainerHighDark,
     taskBgColors =
       listOf(
-        // red
-        Color(0xFF181210),
-        // green
-        Color(0xFF131711),
         // blue
         Color(0xFF191924),
+        // green
+        Color(0xFF131711),
         // yellow
         Color(0xFF1A1813),
+        // red
+        Color(0xFF181210),
       ),
     taskBgGradientColors =
       listOf(
-        // red
-        listOf(Color(0xFFE25F57), Color(0xFFDB372D)),
-        // green
-        listOf(Color(0xFF41A15F), Color(0xFF128937)),
         // blue
         listOf(Color(0xFF669DF6), Color(0xFF3174F1)),
+        // green
+        listOf(Color(0xFF41A15F), Color(0xFF128937)),
         // yellow
         listOf(Color(0xFFFDD45D), Color(0xFFCAA12A)),
+        // red
+        listOf(Color(0xFFE25F57), Color(0xFFDB372D)),
       ),
     taskIconColors =
       listOf(
-        // red.
-        Color(0xFFE25F57),
-        // green
-        Color(0xFF41A15F),
         // blue
         Color(0xFF669DF6),
+        // green
+        Color(0xFF41A15F),
         // yellow
         Color(0xFFCAA12A),
+        // red
+        Color(0xFFE25F57),
       ),
     taskIconShapeBgColor = Color(0xFF202124),
     homeBottomGradient = listOf(Color(0x00F8F9FF), Color(0x1AF6AD01)),
@@ -314,6 +319,7 @@ val darkCustomColors =
       ),
     cameraHudGlowColor = primaryLight,
     onCameraHudGlowColor = onPrimaryLight,
+    vocabGamePalette = darkVocabGamePalette,
   )
 
 val MaterialTheme.customColors: CustomColors
@@ -331,8 +337,7 @@ fun StatusBarColorController(useDarkTheme: Boolean) {
   if (currentWindow != null) {
     SideEffect {
       WindowCompat.setDecorFitsSystemWindows(currentWindow, false)
-      val controller = WindowCompat.getInsetsController(currentWindow, view)
-      controller.isAppearanceLightStatusBars = !useDarkTheme // Set to true for light icons
+      SystemBars.applySystemBarsAppearance(window = currentWindow, useDarkTheme = useDarkTheme)
     }
   }
 }
@@ -361,9 +366,7 @@ fun GalleryTheme(content: @Composable () -> Unit) {
 
   // Make sure the navigation bar stays transparent on manual theme changes.
   LaunchedEffect(darkTheme) {
-    val window = (view.context as Activity).window
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    (view.context as? Activity)?.window?.let { window ->
       window.isNavigationBarContrastEnforced = false
     }
   }

@@ -46,13 +46,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,11 +70,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.InsertChart
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlipCameraAndroid
@@ -96,34 +97,36 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedIconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -142,18 +145,19 @@ import com.google.ai.edge.gallery.common.openSafeInputStream
 import com.google.ai.edge.gallery.common.rotateBitmap
 import com.google.ai.edge.gallery.data.MAX_AUDIO_CLIP_COUNT
 import com.google.ai.edge.gallery.data.MAX_IMAGE_COUNT
-import com.google.ai.edge.gallery.data.MAX_IMAGE_COUNT_AI_CORE
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SAMPLE_RATE
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.proto.Skill
+import com.google.ai.edge.gallery.skills.SlashSkillMatcher
 import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
 import com.google.ai.edge.gallery.ui.common.PermissionAccessTracker
 import com.google.ai.edge.gallery.ui.common.PermissionDeniedDialog
 import com.google.ai.edge.gallery.ui.common.SandboxedPdf
+import com.google.ai.edge.gallery.ui.common.SendButton
 import com.google.ai.edge.gallery.ui.common.asr.ChatAsrDictationPanel
 import com.google.ai.edge.gallery.ui.common.asr.ChatAsrDictationUiState
 import com.google.ai.edge.gallery.ui.common.asr.rememberChatAsrDictationActions
-import com.google.ai.edge.gallery.ui.common.getTaskIconColor
 import com.google.ai.edge.gallery.ui.common.humanReadableSize
 import com.google.ai.edge.gallery.ui.theme.bodyLargeNarrow
 import java.io.File
@@ -231,8 +235,11 @@ fun MessageInputText(
     ((onEndedBySession: (transcript: String, failed: Boolean) -> Unit) -> Unit)? =
     null,
   onFinishAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = null,
+  onSendAsrDictation: ((onTranscript: (String) -> Unit) -> Unit)? = onFinishAsrDictation,
   onCancelAsrDictation: (() -> Unit)? = null,
   onAsrDictationError: () -> Unit = {},
+  availableSkills: List<Skill> = emptyList(),
+  slashSkillOverlayState: SlashSkillOverlayState? = null,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -240,8 +247,10 @@ fun MessageInputText(
   var showAddContentMenu by remember { mutableStateOf(false) }
   var showTextInputHistorySheet by remember { mutableStateOf(false) }
   var showCameraCaptureBottomSheet by remember { mutableStateOf(false) }
+  @Suppress("DEPRECATION")
   val cameraCaptureSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var showAudioRecorder by remember { mutableStateOf(false) }
+  @Suppress("DEPRECATION")
   val audioRecorderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var pickedImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
   var pickedAudioClips by remember { mutableStateOf<List<AudioClip>>(emptyList()) }
@@ -254,11 +263,11 @@ fun MessageInputText(
   }
 
   val updatePickedImages: (List<Bitmap>) -> Unit = { bitmaps ->
-    val isAiCore = selectedModel.isAiCore
-    var limit = MAX_IMAGE_COUNT
-    if (isAiCore) {
-      limit = MAX_IMAGE_COUNT_AI_CORE
-    }
+    // Each model declares how many images one chat may carry (see Model.maxImageCount). A model
+    // capped below the app-wide maximum gets the explanatory banner when the user exceeds it;
+    // otherwise the generic "some images ignored" notice is enough.
+    val limit = selectedModel.maxImageCount
+    val hasModelSpecificLimit = limit < MAX_IMAGE_COUNT
     val maxAllowedForThisMessage = (limit - imageCount).coerceAtLeast(0)
 
     val combinedSize = pickedImages.size + bitmaps.size
@@ -268,7 +277,7 @@ fun MessageInputText(
       if (withinLimit) {
         pickedImages + bitmaps
       } else {
-        if (isAiCore) {
+        if (hasModelSpecificLimit) {
           scope.launch(Dispatchers.Main) { onImageLimitExceeded() }
         } else {
           scope.launch(Dispatchers.Main) { onImagesIgnored() }
@@ -355,6 +364,7 @@ fun MessageInputText(
             audioClips = pickedAudioClips,
             textFiles = pickedTextFiles,
             text = mergedText,
+            availableSkills = availableSkills,
           )
         )
         pickedImages = emptyList()
@@ -363,6 +373,7 @@ fun MessageInputText(
       },
       onStartAsrDictation = onStartAsrDictation,
       onFinishAsrDictation = onFinishAsrDictation,
+      onSendAsrDictation = onSendAsrDictation,
       onCancelAsrDictation = onCancelAsrDictation,
       onAsrDictationError = onAsrDictationError,
     )
@@ -562,6 +573,68 @@ fun MessageInputText(
         asrDictationActions.uiState.isDictating -> InputMode.ASR_DICTATION
         else -> InputMode.TEXT
       }
+    val slashMatchResult =
+      remember(curMessage, availableSkills) {
+        if (availableSkills.isEmpty()) {
+          null
+        } else {
+          SlashSkillMatcher.match(input = curMessage, skills = availableSkills)
+        }
+      }
+    val recognizedSkillNames =
+      remember(availableSkills) {
+        availableSkills.mapTo(mutableSetOf()) { SlashSkillMatcher.normalizedName(it.name) }
+      }
+    val textFieldState = rememberTextFieldState(initialText = curMessage)
+    val currentCurMessage by rememberUpdatedState(curMessage)
+    val currentOnValueChanged by rememberUpdatedState(onValueChanged)
+    LaunchedEffect(curMessage) {
+      if (textFieldState.text.toString() != curMessage) {
+        textFieldState.setTextAndPlaceCursorAtEnd(curMessage)
+      }
+    }
+    LaunchedEffect(textFieldState) {
+      snapshotFlow { textFieldState.text.toString() }
+        .collect { newText ->
+          if (newText != currentCurMessage) {
+            currentOnValueChanged(newText)
+          }
+        }
+    }
+
+    val matchedSlashSkills = slashMatchResult?.matchedSkills.orEmpty()
+    val overlayState = slashSkillOverlayState ?: LocalSlashSkillOverlayState.current
+    val shouldShowSlashSuggestions = inputMode == InputMode.TEXT && matchedSlashSkills.isNotEmpty()
+    val onSelectSlashSkill =
+      remember(textFieldState) {
+        { skill: Skill ->
+          val updatedMessage =
+            SlashSkillMatcher.applyingSelection(skill = skill, input = currentCurMessage)
+          textFieldState.setTextAndPlaceCursorAtEnd(updatedMessage)
+          currentOnValueChanged(updatedMessage)
+        }
+      }
+    SideEffect {
+      if (overlayState != null) {
+        overlayState.request =
+          if (shouldShowSlashSuggestions) {
+            SlashSkillOverlayRequest(
+              skills = matchedSlashSkills,
+              query = slashMatchResult?.query?.query.orEmpty(),
+              onSelect = onSelectSlashSkill,
+            )
+          } else {
+            null
+          }
+      }
+    }
+    DisposableEffect(overlayState) {
+      onDispose {
+        overlayState?.request = null
+        overlayState?.anchorCoordinates = null
+      }
+    }
+
     Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 76.dp)) {
       AnimatedContent(targetState = inputMode) { curInputMode ->
         when (curInputMode) {
@@ -571,7 +644,11 @@ fun MessageInputText(
               modifier =
                 Modifier.padding(horizontal = 12.dp)
                   .padding(vertical = 8.dp)
-                  .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                  .onGloballyPositioned { overlayState?.anchorCoordinates = it }
+                  .background(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    RoundedCornerShape(16.dp),
+                  )
             ) {
               // First row: text field for input.
               Row(
@@ -580,24 +657,88 @@ fun MessageInputText(
               ) {
                 // Text field.
                 val cdPromptInput = stringResource(R.string.cd_prompt_input_text_field)
-                TextField(
-                  value = curMessage,
-                  minLines = 1,
-                  maxLines = 3,
-                  onValueChange = onValueChanged,
-                  enabled = !isResettingSession && !modelInitializing,
-                  colors =
-                    TextFieldDefaults.colors(
-                      unfocusedContainerColor = Color.Transparent,
-                      focusedContainerColor = Color.Transparent,
-                      focusedIndicatorColor = Color.Transparent,
-                      unfocusedIndicatorColor = Color.Transparent,
-                      disabledIndicatorColor = Color.Transparent,
-                      disabledContainerColor = Color.Transparent,
+                val inputEnabled = !isResettingSession && !modelInitializing
+                val interactionSource = remember { MutableInteractionSource() }
+                val textFieldScrollState = rememberScrollState()
+                var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+                val pillFillColor = MaterialTheme.colorScheme.primaryContainer
+                val currentFieldText = textFieldState.text.toString()
+                val recognizedSkillRanges =
+                  remember(currentFieldText, recognizedSkillNames) {
+                    SlashSkillMatcher.recognizedTokenRanges(
+                      input = currentFieldText,
+                      skillNames = recognizedSkillNames,
+                    )
+                  }
+                val outputTransformation =
+                  if (recognizedSkillNames.isEmpty()) {
+                    null
+                  } else {
+                    SlashSkillOutputTransformation(
+                      skillNames = recognizedSkillNames,
+                      pillTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                  }
+                val lineLimits =
+                  TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 3)
+                val textFieldColors =
+                  TextFieldDefaults.colors(
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                  )
+                val textFieldDecorator =
+                  TextFieldDefaults.decorator(
+                    state = textFieldState,
+                    enabled = inputEnabled,
+                    lineLimits = lineLimits,
+                    outputTransformation = outputTransformation,
+                    interactionSource = interactionSource,
+                    placeholder = { Text(stringResource(textFieldPlaceHolderRes)) },
+                    colors = textFieldColors,
+                    container = {},
+                  )
+                BasicTextField(
+                  state = textFieldState,
+                  lineLimits = lineLimits,
+                  scrollState = textFieldScrollState,
+                  outputTransformation = outputTransformation,
+                  enabled = inputEnabled,
+                  textStyle =
+                    bodyLargeNarrow.copy(
+                      color =
+                        if (inputEnabled) {
+                          MaterialTheme.colorScheme.onSurface
+                        } else {
+                          MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        }
                     ),
-                  textStyle = bodyLargeNarrow,
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  interactionSource = interactionSource,
+                  onTextLayout = { getResult -> textLayoutResult = getResult() },
                   modifier = Modifier.weight(1f).semantics { contentDescription = cdPromptInput },
-                  placeholder = { Text(stringResource(textFieldPlaceHolderRes)) },
+                  decorator = { innerTextField ->
+                    textFieldDecorator.Decoration {
+                      Box(
+                        modifier =
+                          Modifier.drawBehind {
+                            val layout = textLayoutResult ?: return@drawBehind
+                            drawSlashSkillPills(
+                              layout = layout,
+                              input = currentFieldText,
+                              recognizedRanges = recognizedSkillRanges,
+                              pillFillColor = pillFillColor,
+                              verticalScrollOffsetPx = textFieldScrollState.value.toFloat(),
+                            )
+                          }
+                      ) {
+                        innerTextField()
+                      }
+                    }
+                  },
                 )
                 Spacer(modifier = Modifier.width(4.dp))
               }
@@ -634,24 +775,15 @@ fun MessageInputText(
                   // A plus button to show a popup menu to add stuff to the chat.
                   Box() {
                     val enableAddButton = !inProgress && !isResettingSession && !modelInitializing
-                    OutlinedIconButton(
+                    IconButton(
                       enabled = enableAddButton,
                       onClick = { showAddContentMenu = true },
                       colors =
                         IconButtonDefaults.iconButtonColors(
+                          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                           disabledContentColor =
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                         ),
-                      border =
-                        IconButtonDefaults.outlinedIconButtonBorder(true)
-                          .copy(
-                            brush =
-                              SolidColor(
-                                MaterialTheme.colorScheme.outlineVariant.copy(
-                                  alpha = if (enableAddButton) 1f else 0.1f
-                                )
-                              )
-                          ),
                     ) {
                       Icon(
                         Icons.Outlined.Add,
@@ -665,11 +797,14 @@ fun MessageInputText(
                       onDismissRequest = { showAddContentMenu = false },
                     ) {
                       if (showImagePicker) {
-                        val isImageLimitExceededForAiCore =
-                          selectedModel.isAiCore &&
-                            (imageCount + pickedImages.size) >= MAX_IMAGE_COUNT_AI_CORE
-                        val enableAddImageMenuItems =
-                          (imageCount + pickedImages.size) < MAX_IMAGE_COUNT
+                        // Models capped below the app-wide maximum keep the menu items enabled at
+                        // their limit so that tapping one explains the limit (banner) instead of
+                        // silently greying out; at the app-wide maximum the items are disabled.
+                        val attachedImageCount = imageCount + pickedImages.size
+                        val isImageLimitExceededForModel =
+                          selectedModel.maxImageCount < MAX_IMAGE_COUNT &&
+                            attachedImageCount >= selectedModel.maxImageCount
+                        val enableAddImageMenuItems = attachedImageCount < MAX_IMAGE_COUNT
                         val isImageSupported = selectedModel.supportImage
                         val imageItemColors =
                           MenuDefaults.itemColors(
@@ -699,7 +834,7 @@ fun MessageInputText(
                               showAddContentMenu = false
                               return@DropdownMenuItem
                             }
-                            if (isImageLimitExceededForAiCore) {
+                            if (isImageLimitExceededForModel) {
                               onImageLimitExceeded()
                               showAddContentMenu = false
                               return@DropdownMenuItem
@@ -746,7 +881,7 @@ fun MessageInputText(
                               showAddContentMenu = false
                               return@DropdownMenuItem
                             }
-                            if (isImageLimitExceededForAiCore) {
+                            if (isImageLimitExceededForModel) {
                               onImageLimitExceeded()
                               showAddContentMenu = false
                               return@DropdownMenuItem
@@ -1031,7 +1166,7 @@ fun MessageInputText(
                 }
                 // Send button.
                 else {
-                  IconButton(
+                  SendButton(
                     enabled =
                       !inProgress &&
                         !isResettingSession &&
@@ -1047,25 +1182,14 @@ fun MessageInputText(
                           audioClips = pickedAudioClips,
                           textFiles = pickedTextFiles,
                           text = message,
+                          availableSkills = availableSkills,
                         )
                       )
                       pickedImages = emptyList()
                       pickedAudioClips = emptyList()
                       pickedTextFiles = emptyList()
                     },
-                    colors =
-                      IconButtonDefaults.iconButtonColors(
-                        containerColor = getTaskIconColor(task = task),
-                        disabledContainerColor = getTaskIconColor(task = task).copy(alpha = 0.3f),
-                      ),
-                  ) {
-                    Icon(
-                      Icons.AutoMirrored.Rounded.Send,
-                      contentDescription = stringResource(R.string.cd_send_prompt_icon),
-                      modifier = Modifier.offset(x = 2.dp),
-                      tint = Color.White,
-                    )
-                  }
+                  )
                 }
               }
             }
@@ -1116,6 +1240,7 @@ fun MessageInputText(
             audioClips = pickedAudioClips,
             textFiles = pickedTextFiles,
             text = item,
+            availableSkills = availableSkills,
           )
         )
         pickedImages = emptyList()
@@ -1422,6 +1547,7 @@ private fun createMessagesToSend(
   audioClips: List<AudioClip>,
   textFiles: List<TextFile> = listOf(),
   text: String,
+  availableSkills: List<Skill> = emptyList(),
 ): List<ChatMessage> {
   val messages: MutableList<ChatMessage> = mutableListOf()
 
@@ -1475,7 +1601,8 @@ private fun createMessagesToSend(
   }
 
   if (text.isNotEmpty()) {
-    messages.add(ChatMessageText(content = text, side = ChatSide.USER))
+    val normalizedText = SlashSkillMatcher.normalizeSkillSlashes(text, availableSkills)
+    messages.add(ChatMessageText(content = normalizedText, side = ChatSide.USER))
   }
 
   return messages
@@ -1639,66 +1766,4 @@ private class SensorObserver(context: Context) : DefaultLifecycleObserver, Senso
   }
 
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-}
-
-@Composable
-private fun LiveMetricsToggleButton(
-  checked: Boolean,
-  enabled: Boolean,
-  showPromptLabel: Boolean,
-  onToggle: () -> Unit,
-) {
-  val containerColor =
-    when {
-      !enabled -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
-      checked -> MaterialTheme.colorScheme.secondaryContainer
-      else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-  val contentColor =
-    when {
-      !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-      checked -> MaterialTheme.colorScheme.onSecondaryContainer
-      else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-  val startPadding by
-    animateDpAsState(
-      targetValue = if (showPromptLabel) 11.dp else 10.dp,
-      label = "liveMetricsStartPadding",
-    )
-  val endPadding by
-    animateDpAsState(
-      targetValue = if (showPromptLabel) 14.dp else 10.dp,
-      label = "liveMetricsEndPadding",
-    )
-
-  // Uses the toggleable Surface overload so the 40dp circle can expand to hold the one-time
-  // discovery prompt label while preserving TalkBack on/off toggle semantics.
-  Surface(
-    checked = checked,
-    onCheckedChange = { onToggle() },
-    enabled = enabled,
-    shape = CircleShape,
-    color = containerColor,
-    contentColor = contentColor,
-    modifier = Modifier.height(40.dp).widthIn(min = 40.dp),
-  ) {
-    Row(
-      modifier = Modifier.padding(start = startPadding, end = endPadding),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Icon(
-        Icons.Outlined.InsertChart,
-        contentDescription = stringResource(R.string.cd_toggle_live_metrics),
-        modifier = Modifier.size(20.dp),
-      )
-      AnimatedVisibility(visible = showPromptLabel) {
-        Text(
-          text = stringResource(R.string.live_metrics_toggle_prompt),
-          style = MaterialTheme.typography.labelMedium,
-          maxLines = 1,
-        )
-      }
-    }
-  }
 }

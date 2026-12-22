@@ -31,6 +31,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.XrLanguag
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.TAG
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.XrLanguageTeacherViewModel
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.viewmodels.notifyLessonObservers
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.proto.DictionaryEntry
 import com.google.ai.edge.gallery.proto.Language
@@ -54,9 +55,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -285,12 +288,38 @@ internal fun XrLanguageTeacherViewModel.playBilingualDialogueSegments(
 
 /** Starts a streaming TTS session where sentences can be enqueued progressively. */
 internal fun XrLanguageTeacherViewModel.startStreamingTts(
-  persona: CharacterPersona = selectedPersona.value
+  persona: CharacterPersona = selectedPersona.value,
 ) {
-  val channel = Channel<MultilingualTtsSegment>(capacity = 64)
-  launchTtsPlayback(persona, channel, source = TtsPlaybackSource.DIALOGUE) {
+  val channel = Channel<MultilingualTtsSegment>(capacity = Channel.UNLIMITED)
+  launchTtsPlayback(persona, channel, source = TtsPlaybackSource.DIALOGUE) { playbackEpoch ->
     val segments = channel.receiveAsFlow()
-    streamPipelinedSegments(segments, persona)
+    var hasStartedSegment = false
+    streamPipelinedSegments(
+      segments,
+      persona,
+      onSegmentStarted = { segment ->
+        synchronized(lessonObserverLock) {
+          if (ttsPlaybackEpoch.get() == playbackEpoch) {
+            hasStartedSegment = true
+            notifyLessonObservers {
+              it.onTurnSpeechSegmentStarted(
+                text = segment.text,
+                languageCode = segment.languageCode,
+                isFiller = segment.isFiller,
+                isPresynthesized = segment.presynthesizedFiller != null,
+              )
+            }
+          }
+        }
+      },
+    )
+    // A stop cancels this job, so speech that was stopped isn't reported as done.
+    currentCoroutineContext().ensureActive()
+    synchronized(lessonObserverLock) {
+      if (hasStartedSegment && ttsPlaybackEpoch.get() == playbackEpoch) {
+        notifyLessonObservers { it.onTurnSpeechDone() }
+      }
+    }
   }
 }
 
@@ -348,7 +377,7 @@ internal fun XrLanguageTeacherViewModel.launchTtsPlayback(
   persona: CharacterPersona,
   channel: Channel<MultilingualTtsSegment>? = null,
   source: TtsPlaybackSource = TtsPlaybackSource.DIALOGUE,
-  block: suspend () -> Unit,
+  block: suspend (playbackEpoch: Long) -> Unit,
 ) {
   val trackPlaybackUiState = source != TtsPlaybackSource.GAME_PROMPT
   if (isAsrRecordingOrPending) {
@@ -363,7 +392,7 @@ internal fun XrLanguageTeacherViewModel.launchTtsPlayback(
   cancelVocabGamePrewarm()
   ttsChannel = channel
   ttsPlaybackJob =
-    viewModelScope.launch(ioDispatcher) {
+    pendingWork.launch(viewModelScope, ioDispatcher) {
       // Tear down the previous turn, and wait for any pending stop, before this one speaks, so an
       // engine stop() cannot land after (and flush) this turn's first queued utterance.
       previousPlaybackJob?.cancelAndJoin()
@@ -386,17 +415,27 @@ internal fun XrLanguageTeacherViewModel.launchTtsPlayback(
           Log.d(TAG, "Skipping TTS playback because the TTS engine failed")
           return@launch
         }
-        block()
+        block(playbackEpoch)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         Log.w(TAG, "TTS playback failed for ${persona.displayName}", e)
         if (ttsPlaybackEpoch.get() == playbackEpoch) {
-          reportTtsEngineFailure(SpeechEngineErrorCause.OTHER)
+          val fallbackCause =
+            if (e is TtsServiceError.VoiceNotInstalledYet) {
+              SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+            } else {
+              SpeechEngineErrorCause.OTHER
+            }
+          reportTtsEngineFailure(
+            fallbackCause,
+            isServiceConnectionLost = e.isTtsServiceConnectionFailure(),
+          )
         }
       } finally {
-        if (ttsPlaybackEpoch.get() == playbackEpoch) {
-          withContext(NonCancellable) {
+        val currentJob = coroutineContext[Job]
+        withContext(NonCancellable) {
+          if (ttsPlaybackEpoch.get() == playbackEpoch) {
             pcmAudioStreamPlayer.stopAndFlush()
             if (trackPlaybackUiState) {
               updateUiState {
@@ -410,13 +449,13 @@ internal fun XrLanguageTeacherViewModel.launchTtsPlayback(
               }
             }
           }
+          // Synthesize the thinking fillers once the teacher stops speaking.
+          if (trackPlaybackUiState) {
+            schedulePresynthesizeFillers(awaitJob = currentJob)
+          }
         }
       }
     }
-  // Synthesize the thinking fillers once the teacher stops speaking.
-  if (trackPlaybackUiState) {
-    ttsPlaybackJob?.invokeOnCompletion { schedulePresynthesizeFillers() }
-  }
 }
 
 private sealed interface PreparedTtsSegment {
@@ -431,6 +470,8 @@ private sealed interface PreparedTtsSegment {
     override val isFiller: Boolean,
     val pcmChannel: Channel<ByteArray>,
     val playbackDone: CompletableDeferred<Unit> = CompletableDeferred(),
+    /** Called once, when the segment's first audio is handed to the audio track. */
+    val onAudioStarted: () -> Unit = {},
   ) : PreparedTtsSegment
 
   data class Direct(
@@ -470,370 +511,415 @@ internal suspend fun collectDirectPlayback(
  *       while draining any prior active utterance first only on cross-engine transitions.
  * - **Stage 2 (Single Ordered Consumer)**: Streams buffered PCM into a single uninterrupted
  *   [PcmAudioStreamPlayer] track or awaits direct-playback completion in strict FIFO order.
+ *
+ * Calls [onSegmentStarted] when each segment starts playing: when its first audio is handed to the
+ * audio track, or when the engine that plays audio itself starts it.
  */
 internal suspend fun XrLanguageTeacherViewModel.streamPipelinedSegments(
   segmentsFlow: Flow<MultilingualTtsSegment>,
   persona: CharacterPersona,
   source: TtsPlaybackSource = TtsPlaybackSource.DIALOGUE,
-) = coroutineScope {
-  val trackPlaybackUiState = source != TtsPlaybackSource.GAME_PROMPT
-  val preparedQueue = Channel<PreparedTtsSegment>(capacity = Channel.UNLIMITED)
-  // Whether a reply segment (not the filler) played any audio, and the first reply segment failure.
-  // If no reply segment played and one failed, the engine is likely broken, so it is reported.
-  val replyPlayedAudio = AtomicBoolean(false)
-  val firstReplyFailure = AtomicReference<Exception?>(null)
-  val producerJob =
-    launch(start = CoroutineStart.UNDISPATCHED) {
-      try {
-        var previousSegmentModelId: String? = null
-        var previousDirectModelId: String? = null
-        // Completes once the previous DirectPlayback segment starts playing or ends.
-        var previousDirectStarted: Deferred<Unit>? = null
-        val activeEngineJobs = CopyOnWriteArrayList<Job>()
-        segmentsFlow.collect { segment ->
-          val cleanSpoken =
-            TtsTextNormalizer.cleanMarkdownForSpeech(segment.text, stripEmojis = true)
-          if (cleanSpoken.isBlank()) return@collect
-          fun recordFailure(e: Exception) {
-            if (!segment.isFiller) {
-              firstReplyFailure.compareAndSet(null, e)
-            }
-          }
-          val presynthesizedFiller = segment.presynthesizedFiller
-          val baseConfig =
-            resolveSegmentTtsConfig(segment.languageCode, persona, TtsQueueMode.FLUSH)
-          val canPipelineOnSameDirectEngine =
-            previousDirectModelId != null && previousDirectModelId == baseConfig.modelId
-          val config =
-            if (canPipelineOnSameDirectEngine) {
-              baseConfig.copy(queueMode = TtsQueueMode.ADD)
-            } else {
-              baseConfig
-            }
-          val switchedModel =
-            previousSegmentModelId != null && previousSegmentModelId != config.modelId
-          if (presynthesizedFiller != null) {
-            // The filler's audio is ready, so it plays without preparing or synthesizing.
-            previousDirectModelId = null
-            previousDirectStarted = null
-            previousSegmentModelId = config.modelId
-            if (trackPlaybackUiState && activeEngineJobs.isEmpty()) {
-              updateUiState { it.copy(activeSpokenText = segment.text) }
-            }
-            // Written in small slices, like a live stream, so a stop doesn't wait behind one long
-            // blocking write.
-            val pcmChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
-            for (slice in presynthesizedFiller.pcmSlices()) {
-              val unusedSend = pcmChannel.trySend(slice)
-            }
-            pcmChannel.close()
-            val playbackDone = CompletableDeferred<Unit>()
-            activeEngineJobs.add(playbackDone)
-            playbackDone.invokeOnCompletion { activeEngineJobs.remove(playbackDone) }
-            val unused =
-              preparedQueue.trySend(
-                PreparedTtsSegment.Stream(
-                  rawText = segment.text,
-                  modelId = config.modelId,
-                  isFiller = true,
-                  pcmChannel = pcmChannel,
-                  playbackDone = playbackDone,
-                )
-              )
-            return@collect
-          }
-          // Pre-warm the upcoming segment's locale and voice while prior utterances drain, so that
-          // language switches skip the cold lookup. This doesn't change the utterance that is
-          // speaking.
-          val service =
-            try {
-              try {
-                prepareTtsServiceForConfig(baseConfig)
-              } catch (e: CancellationException) {
-                throw e
-              } catch (e: Exception) {
-                // An unknown model won't appear by preparing again.
-                if (e is TtsServiceError.ModelNotFound) throw e
-                Log.w(
-                  TAG,
-                  "TTS segment preparation failed (model=${baseConfig.modelId}); preparing again",
-                  e,
-                )
-                prepareTtsServiceForConfig(baseConfig, forceReprepare = true)
+  onSegmentStarted: (MultilingualTtsSegment) -> Unit = {},
+) {
+    coroutineScope {
+      val trackPlaybackUiState = source != TtsPlaybackSource.GAME_PROMPT
+      val preparedQueue = Channel<PreparedTtsSegment>(capacity = Channel.UNLIMITED)
+      // Whether a reply segment (not the filler) played any audio, and the first reply segment
+      // failure. If no reply segment played and one failed, the engine is likely broken, so it is
+      // reported.
+      val replyPlayedAudio = AtomicBoolean(false)
+      val firstReplyFailure = AtomicReference<Exception?>(null)
+      // Reconnects of the engine after its service stopped, shared by the turn's segments.
+      val reconnects = TtsServiceReconnects()
+      val producerJob =
+        launch(start = CoroutineStart.UNDISPATCHED) {
+          try {
+            var previousSegmentModelId: String? = null
+            var previousDirectModelId: String? = null
+            // Completes once the previous DirectPlayback segment starts playing or ends.
+            var previousDirectStarted: Deferred<Unit>? = null
+            val activeEngineJobs = CopyOnWriteArrayList<Job>()
+            segmentsFlow.collect { segment ->
+              val cleanSpoken =
+                TtsTextNormalizer.cleanMarkdownForSpeech(segment.text, stripEmojis = true)
+              if (cleanSpoken.isBlank()) return@collect
+              fun recordFailure(e: Exception) {
+                if (!segment.isFiller) {
+                  firstReplyFailure.compareAndSet(null, e)
+                }
               }
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: Exception) {
-              // Skip only this segment so that the rest of the turn still plays. The failure is
-              // reported at the end if no reply segment of the turn played.
-              Log.w(
-                TAG,
-                "TTS segment preparation failed (model=${baseConfig.modelId}," +
-                  " lang=${baseConfig.languageCode}, voice=${baseConfig.voiceId}); skipping it",
-                e,
-              )
-              recordFailure(e)
-              return@collect
-            }
-          when {
-            switchedModel && activeEngineJobs.isNotEmpty() -> {
-              for (priorJob in activeEngineJobs.toList()) {
-                priorJob.join()
-              }
-              activeEngineJobs.clear()
-            }
-            canPipelineOnSameDirectEngine -> {
-              // Queue behind the previous segment only once it has started, so that this ADD
-              // can't reach the engine before the previous segment's request.
-              previousDirectStarted?.await()
-            }
-          }
-          if (trackPlaybackUiState && activeEngineJobs.isEmpty()) {
-            updateUiState { it.copy(activeSpokenText = segment.text) }
-          }
-          previousSegmentModelId = config.modelId
-          val retries = SegmentRetries()
-          val initialOutput =
-            try {
-              service.synthesize(cleanSpoken, config)
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: Exception) {
-              val retry = retries.takeRetryOfFirstAttempt(service, e)
-              val retried =
-                if (retry != null) {
-                  retrySegmentSynthesis(service, baseConfig, config, cleanSpoken, e, retry)
+              val presynthesizedFiller = segment.presynthesizedFiller
+              val baseConfig =
+                resolveSegmentTtsConfig(segment.languageCode, persona, TtsQueueMode.FLUSH)
+              val canPipelineOnSameDirectEngine =
+                previousDirectModelId != null && previousDirectModelId == baseConfig.modelId
+              val config =
+                if (canPipelineOnSameDirectEngine) {
+                  baseConfig.copy(queueMode = TtsQueueMode.ADD)
                 } else {
-                  null
+                  baseConfig
                 }
-              if (retried == null) recordFailure(e)
-              retried
-            }
-          if (initialOutput == null) return@collect
-          when (initialOutput) {
-            is TtsOutput.AudioStream -> {
-              previousDirectModelId = null
-              previousDirectStarted = null
-              val pcmChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
-              val playbackDone = CompletableDeferred<Unit>()
-              val unused =
-                preparedQueue.trySend(
-                  PreparedTtsSegment.Stream(
-                    rawText = segment.text,
-                    modelId = config.modelId,
-                    isFiller = segment.isFiller,
-                    pcmChannel = pcmChannel,
-                    playbackDone = playbackDone,
+              val switchedModel =
+                previousSegmentModelId != null && previousSegmentModelId != config.modelId
+              if (presynthesizedFiller != null) {
+                // The filler's audio is ready, so it plays without preparing or synthesizing.
+                previousDirectModelId = null
+                previousDirectStarted = null
+                previousSegmentModelId = config.modelId
+                if (trackPlaybackUiState && activeEngineJobs.isEmpty()) {
+                  updateUiState { it.copy(activeSpokenText = segment.text) }
+                }
+                // Written in small slices, like a live stream, so a stop doesn't wait behind one
+                // long
+                // blocking write.
+                val pcmChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
+                for (slice in presynthesizedFiller.pcmSlices()) {
+                  val unusedSend = pcmChannel.trySend(slice)
+                }
+                pcmChannel.close()
+                val playbackDone = CompletableDeferred<Unit>()
+                activeEngineJobs.add(playbackDone)
+                playbackDone.invokeOnCompletion { activeEngineJobs.remove(playbackDone) }
+                val unused =
+                  preparedQueue.trySend(
+                    PreparedTtsSegment.Stream(
+                      rawText = segment.text,
+                      modelId = config.modelId,
+                      isFiller = true,
+                      pcmChannel = pcmChannel,
+                      playbackDone = playbackDone,
+                      onAudioStarted = { onSegmentStarted(segment) },
+                    )
                   )
-                )
-              val streamJob =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                  var output: TtsOutput = initialOutput
+                return@collect
+              }
+              // Pre-warm the upcoming segment's locale and voice while prior utterances drain, so
+              // that language switches skip the cold lookup. This doesn't change the utterance that
+              // is speaking.
+              val service =
+                try {
                   try {
-                    while (true) {
-                      val stream = output as? TtsOutput.AudioStream ?: break
-                      var emittedAudio = false
-                      val gamePromptPcm =
-                        if (source == TtsPlaybackSource.GAME_PROMPT && !segment.isFiller) {
-                          ByteArrayOutputStream()
-                        } else {
-                          null
-                        }
-                      try {
-                        stream.flow.collect { chunk ->
-                          if (chunk.isNotEmpty()) {
-                            emittedAudio = true
-                            gamePromptPcm?.write(chunk)
-                            val unusedSend = pcmChannel.trySend(chunk)
-                          }
-                        }
-                        if (gamePromptPcm != null && gamePromptPcm.size() > 0) {
-                          val voiceKey = config.toFillerVoiceKey()
-                          presynthesizedGamePrompts.putAll(
-                            voiceKey,
-                            mapOf(
-                              segment.text to
-                                PresynthesizedFiller(
-                                  text = segment.text,
-                                  pcm = gamePromptPcm.toByteArray(),
-                                )
-                            ),
-                          )
-                        }
-                        break
-                      } catch (e: CancellationException) {
-                        throw e
-                      } catch (e: Exception) {
-                        val retry = if (emittedAudio) null else retries.takeRetry(service, e)
-                        if (retry == null) {
-                          // End only this segment: it already played audio, or has no retry left.
-                          Log.w(
-                            TAG,
-                            "TTS segment failed (model=${config.modelId}," +
-                              " lang=${config.languageCode}, chars=${cleanSpoken.length})," +
-                              " midStream=$emittedAudio; ending it",
-                            e,
-                          )
-                          recordFailure(e)
-                          break
-                        }
-                        val retried =
-                          retrySegmentSynthesis(service, baseConfig, config, cleanSpoken, e, retry)
-                        if (retried == null) {
-                          recordFailure(e)
-                          break
-                        }
-                        output = retried
-                      }
-                    }
-                    pcmChannel.close()
+                    prepareTtsServiceForConfig(baseConfig)
                   } catch (e: CancellationException) {
-                    pcmChannel.close(e)
                     throw e
+                  } catch (e: Exception) {
+                    // An unknown model won't appear by preparing again.
+                    if (e is TtsServiceError.ModelNotFound) throw e
+                    Log.w(
+                      TAG,
+                      "TTS segment preparation failed (model=${baseConfig.modelId}); preparing again",
+                      e,
+                    )
+                    prepareTtsServiceForConfig(baseConfig, forceReprepare = true)
                   }
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (e: Exception) {
+                  // Skip only this segment so that the rest of the turn still plays. The failure is
+                  // reported at the end if no reply segment of the turn played.
+                  Log.w(
+                    TAG,
+                    "TTS segment preparation failed (model=${baseConfig.modelId}," +
+                      " lang=${baseConfig.languageCode}, voice=${baseConfig.voiceId}); skipping it",
+                    e,
+                  )
+                  recordFailure(e)
+                  return@collect
                 }
-              activeEngineJobs.add(streamJob)
-              activeEngineJobs.add(playbackDone)
-              streamJob.invokeOnCompletion { activeEngineJobs.remove(streamJob) }
-              playbackDone.invokeOnCompletion { activeEngineJobs.remove(playbackDone) }
-            }
-            is TtsOutput.DirectPlayback -> {
-              previousDirectModelId = config.modelId
-              val started = CompletableDeferred<Unit>()
-              previousDirectStarted = started
-              val completionJob =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                  var output: TtsOutput = initialOutput
-                  try {
-                    while (true) {
-                      val direct = output as? TtsOutput.DirectPlayback ?: break
-                      var playbackStarted = false
+              when {
+                switchedModel && activeEngineJobs.isNotEmpty() -> {
+                  for (priorJob in activeEngineJobs.toList()) {
+                    priorJob.join()
+                  }
+                  activeEngineJobs.clear()
+                }
+                canPipelineOnSameDirectEngine -> {
+                  // Queue behind the previous segment only once it has started, so that this ADD
+                  // can't reach the engine before the previous segment's request.
+                  previousDirectStarted?.await()
+                }
+              }
+              if (trackPlaybackUiState && activeEngineJobs.isEmpty()) {
+                updateUiState { it.copy(activeSpokenText = segment.text) }
+              }
+              previousSegmentModelId = config.modelId
+              val retries = SegmentRetries()
+              val initialOutput =
+                try {
+                  service.synthesize(cleanSpoken, config)
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (e: Exception) {
+                  val retry = retries.takeRetryOfFirstAttempt(service, e)
+                  val retried =
+                    if (retry != null) {
+                      retrySegmentSynthesis(
+                        service,
+                        baseConfig,
+                        config,
+                        cleanSpoken,
+                        e,
+                        retry,
+                        reconnects,
+                      )
+                    } else {
+                      null
+                    }
+                  if (retried == null) recordFailure(e)
+                  retried
+                }
+              if (initialOutput == null) return@collect
+              when (initialOutput) {
+                is TtsOutput.AudioStream -> {
+                  previousDirectModelId = null
+                  previousDirectStarted = null
+                  val pcmChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
+                  val playbackDone = CompletableDeferred<Unit>()
+                  val unused =
+                    preparedQueue.trySend(
+                      PreparedTtsSegment.Stream(
+                        rawText = segment.text,
+                        modelId = config.modelId,
+                        isFiller = segment.isFiller,
+                        pcmChannel = pcmChannel,
+                        playbackDone = playbackDone,
+                        onAudioStarted = { onSegmentStarted(segment) },
+                      )
+                    )
+                  val streamJob =
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                      var output: TtsOutput = initialOutput
                       try {
-                        collectDirectPlayback(
-                          output = direct,
-                          onStarted = {
-                            playbackStarted = true
-                            started.complete(Unit)
-                            if (trackPlaybackUiState) {
-                              updateUiState { it.copy(activeSpokenText = segment.text) }
-                              markPhrasePlaybackStarted()
+                        while (true) {
+                          val stream = output as? TtsOutput.AudioStream ?: break
+                          var emittedAudio = false
+                          val gamePromptPcm =
+                            if (source == TtsPlaybackSource.GAME_PROMPT && !segment.isFiller) {
+                              ByteArrayOutputStream()
+                            } else {
+                              null
                             }
-                          },
-                        )
-                        // The engine played the utterance to its end.
-                        if (!segment.isFiller) {
-                          replyPlayedAudio.set(true)
-                        }
-                        break
-                      } catch (e: CancellationException) {
-                        throw e
-                      } catch (e: Exception) {
-                        val retry = if (playbackStarted) null else retries.takeRetry(service, e)
-                        if (retry == null) {
-                          // Contain the failure to this segment. Letting it escape would cancel
-                          // this scope, and the cancelled sibling flows would stop the engine,
-                          // dropping every segment still queued in this turn.
-                          Log.w(
-                            TAG,
-                            "TTS segment failed (model=${config.modelId}," +
-                              " lang=${config.languageCode}, voice=${config.voiceId}," +
-                              " chars=${cleanSpoken.length}); skipping it",
-                            e,
-                          )
-                          if (playbackStarted && !segment.isFiller) {
-                            replyPlayedAudio.set(true)
+                          try {
+                            stream.flow.collect { chunk ->
+                              if (chunk.isNotEmpty()) {
+                                emittedAudio = true
+                                gamePromptPcm?.write(chunk)
+                                val unusedSend = pcmChannel.trySend(chunk)
+                              }
+                            }
+                            if (gamePromptPcm != null && gamePromptPcm.size() > 0) {
+                              val voiceKey = config.toFillerVoiceKey()
+                              presynthesizedGamePrompts.putAll(
+                                voiceKey,
+                                mapOf(
+                                  segment.text to
+                                    PresynthesizedFiller(
+                                      text = segment.text,
+                                      pcm = gamePromptPcm.toByteArray(),
+                                    )
+                                ),
+                              )
+                            }
+                            break
+                          } catch (e: CancellationException) {
+                            throw e
+                          } catch (e: Exception) {
+                            val retry = if (emittedAudio) null else retries.takeRetry(service, e)
+                            if (retry == null) {
+                              // End only this segment: it already played audio, or has no retry
+                              // left.
+                              Log.w(
+                                TAG,
+                                "TTS segment failed (model=${config.modelId}," +
+                                  " lang=${config.languageCode}, chars=${cleanSpoken.length})," +
+                                  " midStream=$emittedAudio; ending it",
+                                e,
+                              )
+                              recordFailure(e)
+                              break
+                            }
+                            val retried =
+                              retrySegmentSynthesis(
+                                service,
+                                baseConfig,
+                                config,
+                                cleanSpoken,
+                                e,
+                                retry,
+                                reconnects,
+                              )
+                            if (retried == null) {
+                              recordFailure(e)
+                              break
+                            }
+                            output = retried
                           }
-                          recordFailure(e)
-                          break
                         }
-                        val retried =
-                          retrySegmentSynthesis(service, baseConfig, config, cleanSpoken, e, retry)
-                        if (retried == null) {
-                          recordFailure(e)
-                          break
-                        }
-                        output = retried
+                        pcmChannel.close()
+                      } catch (e: CancellationException) {
+                        pcmChannel.close(e)
+                        throw e
                       }
                     }
-                  } finally {
-                    started.complete(Unit)
-                  }
+                  activeEngineJobs.add(streamJob)
+                  activeEngineJobs.add(playbackDone)
+                  streamJob.invokeOnCompletion { activeEngineJobs.remove(streamJob) }
+                  playbackDone.invokeOnCompletion { activeEngineJobs.remove(playbackDone) }
                 }
-              activeEngineJobs.add(completionJob)
-              completionJob.invokeOnCompletion { activeEngineJobs.remove(completionJob) }
-              val unused =
-                preparedQueue.trySend(
-                  PreparedTtsSegment.Direct(
-                    rawText = segment.text,
-                    modelId = config.modelId,
-                    isFiller = segment.isFiller,
-                    completionJob = completionJob,
-                  )
-                )
+                is TtsOutput.DirectPlayback -> {
+                  previousDirectModelId = config.modelId
+                  val started = CompletableDeferred<Unit>()
+                  previousDirectStarted = started
+                  val completionJob =
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                      var output: TtsOutput = initialOutput
+                      try {
+                        while (true) {
+                          val direct = output as? TtsOutput.DirectPlayback ?: break
+                          var playbackStarted = false
+                          try {
+                            collectDirectPlayback(
+                              output = direct,
+                              onStarted = {
+                                playbackStarted = true
+                                started.complete(Unit)
+                                onSegmentStarted(segment)
+                                if (trackPlaybackUiState) {
+                                  updateUiState { it.copy(activeSpokenText = segment.text) }
+                                  markPhrasePlaybackStarted()
+                                }
+                              },
+                            )
+                            // The engine played the utterance to its end.
+                            if (!segment.isFiller) {
+                              replyPlayedAudio.set(true)
+                            }
+                            break
+                          } catch (e: CancellationException) {
+                            throw e
+                          } catch (e: Exception) {
+                            val retry = if (playbackStarted) null else retries.takeRetry(service, e)
+                            if (retry == null) {
+                              // Contain the failure to this segment. Letting it escape would cancel
+                              // this scope, and the cancelled sibling flows would stop the engine,
+                              // dropping every segment still queued in this turn.
+                              Log.w(
+                                TAG,
+                                "TTS segment failed (model=${config.modelId}," +
+                                  " lang=${config.languageCode}, voice=${config.voiceId}," +
+                                  " chars=${cleanSpoken.length}); skipping it",
+                                e,
+                              )
+                              if (playbackStarted && !segment.isFiller) {
+                                replyPlayedAudio.set(true)
+                              }
+                              recordFailure(e)
+                              break
+                            }
+                            val retried =
+                              retrySegmentSynthesis(
+                                service,
+                                baseConfig,
+                                config,
+                                cleanSpoken,
+                                e,
+                                retry,
+                                reconnects,
+                              )
+                            if (retried == null) {
+                              recordFailure(e)
+                              break
+                            }
+                            output = retried
+                          }
+                        }
+                      } finally {
+                        started.complete(Unit)
+                      }
+                    }
+                  activeEngineJobs.add(completionJob)
+                  completionJob.invokeOnCompletion { activeEngineJobs.remove(completionJob) }
+                  val unused =
+                    preparedQueue.trySend(
+                      PreparedTtsSegment.Direct(
+                        rawText = segment.text,
+                        modelId = config.modelId,
+                        isFiller = segment.isFiller,
+                        completionJob = completionJob,
+                      )
+                    )
+                }
+              }
             }
+          } finally {
+            preparedQueue.close()
           }
         }
-      } finally {
-        preparedQueue.close()
-      }
-    }
 
-  var usedStreamingTrack = false
-  for (prepared in preparedQueue) {
-    when (prepared) {
-      is PreparedTtsSegment.Stream -> {
-        if (trackPlaybackUiState) {
-          updateUiState { it.copy(activeSpokenText = prepared.rawText) }
-          markPhrasePlaybackStarted()
-        }
-        try {
-          val wroteAudio =
-            pcmAudioStreamPlayer.playStream(pcmFlow = prepared.pcmChannel.receiveAsFlow())
-          if (wroteAudio) {
-            usedStreamingTrack = true
+      var usedStreamingTrack = false
+      for (prepared in preparedQueue) {
+        when (prepared) {
+          is PreparedTtsSegment.Stream -> {
+            if (trackPlaybackUiState) {
+              updateUiState { it.copy(activeSpokenText = prepared.rawText) }
+              markPhrasePlaybackStarted()
+            }
+            try {
+              var audioStarted = false
+              val pcmFlow =
+                prepared.pcmChannel.receiveAsFlow().onEach {
+                  if (!audioStarted) {
+                    audioStarted = true
+                    prepared.onAudioStarted()
+                  }
+                }
+              val wroteAudio = pcmAudioStreamPlayer.playStream(pcmFlow = pcmFlow)
+              if (wroteAudio) {
+                usedStreamingTrack = true
+                if (trackPlaybackUiState) {
+                  publishActiveTtsEngine(prepared.modelId)
+                }
+                if (!prepared.isFiller) {
+                  replyPlayedAudio.set(true)
+                }
+              }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Contain an audio output failure to this segment so the rest of the turn still
+              // plays. The player dropped a broken track, so the next segment gets a new one.
+              Log.w(TAG, "Playing a TTS segment failed; skipping it", e)
+              // Nobody reads this segment's audio anymore, so stop collecting it.
+              prepared.pcmChannel.cancel()
+              if (!prepared.isFiller) {
+                firstReplyFailure.compareAndSet(null, e)
+              }
+            } finally {
+              prepared.playbackDone.complete(Unit)
+            }
+          }
+          is PreparedTtsSegment.Direct -> {
+            if (usedStreamingTrack) {
+              pcmAudioStreamPlayer.finishStream()
+              usedStreamingTrack = false
+            }
+            pcmAudioStreamPlayer.stopAndFlush()
             if (trackPlaybackUiState) {
               publishActiveTtsEngine(prepared.modelId)
             }
-            if (!prepared.isFiller) {
-              replyPlayedAudio.set(true)
-            }
+            prepared.completionJob.join()
           }
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          // Contain an audio output failure to this segment so the rest of the turn still plays.
-          // The player dropped a broken track, so the next segment gets a new one.
-          Log.w(TAG, "Playing a TTS segment failed; skipping it", e)
-          // Nobody reads this segment's audio anymore, so stop collecting it.
-          prepared.pcmChannel.cancel()
-          if (!prepared.isFiller) {
-            firstReplyFailure.compareAndSet(null, e)
-          }
-        } finally {
-          prepared.playbackDone.complete(Unit)
         }
       }
-      is PreparedTtsSegment.Direct -> {
-        if (usedStreamingTrack) {
-          pcmAudioStreamPlayer.finishStream()
-          usedStreamingTrack = false
-        }
-        pcmAudioStreamPlayer.stopAndFlush()
-        if (trackPlaybackUiState) {
-          publishActiveTtsEngine(prepared.modelId)
-        }
-        prepared.completionJob.join()
+      producerJob.join()
+      if (usedStreamingTrack) {
+        pcmAudioStreamPlayer.finishStream()
+      }
+      // No reply segment played, so the engine itself is likely broken: report it.
+      if (!replyPlayedAudio.get()) {
+        firstReplyFailure.get()?.let { throw it }
       }
     }
-  }
-  producerJob.join()
-  if (usedStreamingTrack) {
-    pcmAudioStreamPlayer.finishStream()
-  }
-  // No reply segment played, so the engine itself is likely broken: report it.
-  if (!replyPlayedAudio.get()) {
-    firstReplyFailure.get()?.let { throw it }
-  }
 }
 
 /** Records the engine that spoke, for the HUD. */
@@ -858,7 +944,7 @@ fun XrLanguageTeacherViewModel.stopTtsPlayback() {
     Log.w(TAG, "Error stopping TtsService", e)
   }
   ttsStopJob =
-    applicationScope.launch(ioDispatcher) {
+    pendingWork.launch(applicationScope, ioDispatcher) {
       previousPlaybackJob?.cancelAndJoin()
       previousStopJob?.join()
       stopTtsEnginesAndFlushAudio()
@@ -878,11 +964,13 @@ internal fun XrLanguageTeacherViewModel.resetTtsPlaybackState(
   source: TtsPlaybackSource = TtsPlaybackSource.DIALOGUE
 ) {
   val trackPlaybackUiState = source != TtsPlaybackSource.GAME_PROMPT
-  ttsPlaybackEpoch.incrementAndGet()
-  ttsChannel?.close()
-  ttsChannel = null
+  synchronized(lessonObserverLock) { ttsPlaybackEpoch.incrementAndGet() }
+  // Cancel the playback job before closing its channel: closing first would let the job see a
+  // normal end of the stream and report the stopped speech as done.
   ttsPlaybackJob?.cancel()
   ttsPlaybackJob = null
+  ttsChannel?.close()
+  ttsChannel = null
   val state = _uiState.value
   val hasActivePlaybackState =
     state.personaPreviewState !is PersonaPreviewState.Idle ||

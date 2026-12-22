@@ -38,5 +38,8 @@ class TtsSettingsRepository @Inject constructor() {
   ) : this()
 }
 
+/** Offline voices of the system's engine. Nothing in this build asks for them (always null). */
+class SystemTtsOfflineLocales private constructor()
+
 /** Empty: there are no read-aloud settings to show. */
 class TtsSettingsUiState

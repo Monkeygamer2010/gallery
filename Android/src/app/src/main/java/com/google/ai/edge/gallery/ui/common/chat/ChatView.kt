@@ -87,6 +87,7 @@ import com.google.ai.edge.gallery.data.ModelDownloadStatusType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.firebaseAnalytics
 import com.google.ai.edge.gallery.proto.ChatSessionProto
+import com.google.ai.edge.gallery.proto.Skill
 import com.google.ai.edge.gallery.ui.common.ModelPageAppBar
 import com.google.ai.edge.gallery.ui.common.copyBitmapToClipboard
 import com.google.ai.edge.gallery.ui.common.saveBitmapToMediaStore
@@ -137,8 +138,10 @@ fun ChatView(
   emptyStateComposable: @Composable (Model) -> Unit = {},
   allowEditingSystemPrompt: Boolean = false,
   curSystemPrompt: String = "",
+  defaultSystemPrompt: String = task.defaultSystemPrompt,
   onSystemPromptChanged: (String) -> Unit = {},
   sendMessageTrigger: SendMessageTrigger? = null,
+  availableSkills: List<Skill> = emptyList(),
 ) {
   val uiState by viewModel.uiState.collectAsState()
   val modelManagerUiState by modelManagerViewModel.uiState.collectAsState()
@@ -332,6 +335,7 @@ fun ChatView(
               onBackClicked = { handleNavigateUp() },
               onModelSelected = { prevModel, curModel ->
                 if (prevModel.name != curModel.name) {
+                  viewModel.resetStateForModelSwitch(prevModel = prevModel, curModel = curModel)
                   modelManagerViewModel.cleanupModel(
                     context = context,
                     task = task,
@@ -342,6 +346,7 @@ fun ChatView(
               },
               allowEditingSystemPrompt = allowEditingSystemPrompt,
               curSystemPrompt = curSystemPrompt,
+              defaultSystemPrompt = defaultSystemPrompt,
               onSystemPromptChanged = onSystemPromptChanged,
               onHistoryClicked = {
                 Log.d(
@@ -415,6 +420,7 @@ fun ChatView(
                       emptyStateComposable = emptyStateComposable,
                       onNewChatClicked = onNewChatClicked,
                       ttsController = ttsController,
+                      availableSkills = availableSkills,
                     )
                   // Model download
                   false ->

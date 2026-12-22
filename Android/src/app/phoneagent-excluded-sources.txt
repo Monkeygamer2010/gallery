@@ -43,3 +43,12 @@ java/com/google/ai/edge/gallery/ui/modelmanager/SectionedModelSelectionScreen.kt
 # AICore runtime (ML Kit GenAI prompt API, Play services). Removed in Phase 0; kept in the tree
 # since the 1.0.23 sync so upstream's edits to it merge cleanly.
 java/com/google/ai/edge/gallery/runtime/aicore/**
+
+# Decision Lab and Photo Check (upstream 1.0.25): need MediaPipe tasks-decision 1.2.3 and ML Kit
+# GenAI decision. Why: docs/DECISIONS.md, "Upstream sync 1.0.25".
+java/com/google/ai/edge/gallery/customtasks/decisionlab/**
+java/com/google/ai/edge/gallery/customtasks/photocheck/**
+assets/photocheck/**
+
+# The schedule-notification skill: scheduled notifications are not in the app (Phase 0).
+assets/skills/schedule-notification/**

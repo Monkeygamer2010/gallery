@@ -82,16 +82,16 @@ private enum class WarmUpResult {
 internal suspend fun MlKitTtsEngine.warmUpVoice(locale: Locale, voice: VoiceInfo) {
   val key = MlKitTtsEngine.WarmedVoice(locale, voice.name)
   if (key in warmedUpVoices) return
-  val synthClient = acquireSynthesizer(locale)
-  val startGeneration = lifecycleGeneration.get()
-  fun checkGeneration() {
-    if (lifecycleGeneration.get() != startGeneration) {
-      throw CancellationException("Engine was destroyed during voice warm-up")
-    }
-  }
 
   voiceWarmUpMutex.withLock {
     if (key in warmedUpVoices) return
+    val synthClient = acquireSynthesizer(locale)
+    val startGeneration = lifecycleGeneration.get()
+    fun checkGeneration() {
+      if (lifecycleGeneration.get() != startGeneration) {
+        throw CancellationException("Engine was destroyed during voice warm-up")
+      }
+    }
     var retry = 0
     while (activeCompletions.isEmpty()) {
       when (speakWarmUpUtterance(synthClient, voice)) {
@@ -163,6 +163,8 @@ private suspend fun MlKitTtsEngine.speakWarmUpUtterance(
                 WarmUpResult.INCOMPLETE
               }
               is SpeechSynthesizerResponse.AudioAvailable -> null
+              // Other events (e.g. word ranges) don't affect the warm-up result.
+              else -> null
             }
         }
         result ?: WarmUpResult.INCOMPLETE
@@ -247,7 +249,6 @@ internal fun MlKitTtsEngine.synthesisAttempt(
         )
       }
 
-  val synthClient = acquireSynthesizer(targetLocale)
   var voice = warmed.voice
 
   if (config?.voiceId != null && warmed.supportedVoices.isNotEmpty()) {
@@ -269,6 +270,7 @@ internal fun MlKitTtsEngine.synthesisAttempt(
     }
 
   val flow = callbackFlow {
+
     val myFlowGeneration = activeFlowGeneration.incrementAndGet()
     if (requestedQueueMode == TtsQueueMode.FLUSH) {
       for ((gen, completion) in activeCompletions) {
@@ -277,6 +279,17 @@ internal fun MlKitTtsEngine.synthesisAttempt(
         }
       }
     }
+    val completion: () -> Unit = { close() }
+    activeCompletions[myFlowGeneration] = completion
+    // Acquired when collected, not when built, so that a queued utterance uses the client that is
+    // current when it starts, for example after the client is recreated.
+    val synthClient =
+      try {
+        acquireSynthesizer(targetLocale)
+      } catch (t: Throwable) {
+        activeCompletions.remove(myFlowGeneration)
+        throw t
+      }
     setEngineStatus(TtsServiceStatus.Synthesizing)
     currentText = text
     isPaused = false
@@ -286,8 +299,6 @@ internal fun MlKitTtsEngine.synthesisAttempt(
     val clausesWithAudio = MutableList(clauses.size) { false }
     var segmentStartTimeMs = 0L
     var playedBytesOffset = 0
-    val completion: () -> Unit = { close() }
-    activeCompletions[myFlowGeneration] = completion
 
     onPauseCallback = {
       if (segmentStartTimeMs > 0L) {
@@ -317,7 +328,7 @@ internal fun MlKitTtsEngine.synthesisAttempt(
       clausesWithAudio.fill(false)
     }
 
-    fun cleanUpGeneration() {
+    fun cleanUpGeneration(completedNormally: Boolean = false) {
       activeCompletions.remove(myFlowGeneration)
       if (!isPaused) {
         releaseBufferedPcm()
@@ -374,7 +385,7 @@ internal fun MlKitTtsEngine.synthesisAttempt(
                             clauseStartedGates[clauseIndex].complete(Unit)
                             if (!isPaused && ++completedClauses == remainingClauseCount) {
                               val unused = trySend(TtsPlaybackEvent.PLAYBACK_COMPLETED)
-                              cleanUpGeneration()
+                              cleanUpGeneration(completedNormally = true)
                               close()
                             }
                           }
@@ -416,6 +427,8 @@ internal fun MlKitTtsEngine.synthesisAttempt(
                         clausesWithAudio[clauseIndex] = true
                         pcmBuffer.write(response.audio)
                       }
+                      // Other events (e.g. word ranges) aren't used for playback.
+                      else -> {}
                     }
                   }
                 }
@@ -451,7 +464,7 @@ internal fun MlKitTtsEngine.synthesisAttempt(
               playedBytesOffset = (bufferedPcm.size and 1.inv())
               if (firstMissingClauseIndex < 0) {
                 val unusedDone = trySend(TtsPlaybackEvent.PLAYBACK_COMPLETED)
-                cleanUpGeneration()
+                cleanUpGeneration(completedNormally = true)
                 close()
               } else {
                 startSynthesizing(
@@ -479,7 +492,9 @@ internal fun MlKitTtsEngine.synthesisAttempt(
       }
     }
 
-    startSynthesizing()
+    if (activeCompletions.containsKey(myFlowGeneration)) {
+      startSynthesizing()
+    }
 
     awaitClose {
       synthJob?.cancel()
@@ -618,7 +633,8 @@ internal suspend fun playRemainingPcmWithAudioTrack(
   }
 
 internal fun Flow<DownloadStatus>.toDownloadProgress(
-  expectedTotalBytes: Long = 0L
+  expectedTotalBytes: Long = 0L,
+  onCompleted: () -> Unit = {},
 ): Flow<TtsDownloadProgress> {
   var totalBytes = expectedTotalBytes.coerceAtLeast(0L)
   return transform { downloadStatus ->
@@ -637,6 +653,7 @@ internal fun Flow<DownloadStatus>.toDownloadProgress(
         emit(TtsDownloadProgress(downloadedBytes = downloaded, totalBytes = totalBytes))
       }
       is DownloadStatus.DownloadCompleted -> {
+        onCompleted()
         emit(TtsDownloadProgress(downloadedBytes = totalBytes, totalBytes = totalBytes))
       }
       is DownloadStatus.DownloadFailed -> {

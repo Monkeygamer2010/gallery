@@ -518,6 +518,7 @@ fun MainUi(
                   javaScriptEnabled = true
                   domStorageEnabled = true
                   allowFileAccess = false
+                  allowContentAccess = false
                   // Needed to play the audio in game without user interaction.
                   mediaPlaybackRequiresUserGesture = false
                   // PhoneAgent fork: the game is bundled; it never needs the network.

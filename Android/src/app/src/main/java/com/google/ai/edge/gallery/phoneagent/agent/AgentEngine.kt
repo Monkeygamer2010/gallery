@@ -249,7 +249,7 @@ object AgentEngine {
     withContext(Dispatchers.IO) {
       val instance = model.instance as? LlmModelInstance ?: throw AgentError("the model is not loaded.")
       val start = SystemClock.elapsedRealtime()
-      runCatching { instance.conversation.close() }
+      runCatching { instance.conversation?.close() }
       val conversation =
         instance.engine.createConversation(
           ConversationConfig(
@@ -295,7 +295,7 @@ object AgentEngine {
   suspend fun endRun(model: Model) =
     withContext(Dispatchers.IO) {
       val instance = model.instance as? LlmModelInstance ?: return@withContext
-      runCatching { instance.conversation.close() }
+      runCatching { instance.conversation?.close() }
       runCatching {
         instance.conversation =
           instance.engine.createConversation(
@@ -355,8 +355,8 @@ object AgentEngine {
 
   private fun closeLocked(current: Loaded) {
     loaded = null
-    runCatching { current.instance.conversation.cancelProcess() }
-    runCatching { current.instance.conversation.close() }
+    runCatching { current.instance.conversation?.cancelProcess() }
+    runCatching { current.instance.conversation?.close() }
     runCatching { current.instance.engine.close() }
     if (current.owner.instance === current.instance) current.owner.resetInitialization()
     enginesFlow.value = 0

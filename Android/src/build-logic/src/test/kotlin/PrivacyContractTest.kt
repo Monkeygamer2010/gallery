@@ -21,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The privacy guard against what upstream 1.0.23 would have brought in. The coordinates and build
+ * The privacy guard against what upstream 1.0.23 and 1.0.25 would have brought in. The coordinates and build
  * file lines below are upstream's own (Android/src/gradle/libs.versions.toml and
  * app/build.gradle.kts at tag 1.0.23); none of them is in the fork's build.
  */
@@ -38,6 +38,8 @@ class PrivacyContractTest {
       "com.google.mlkit:genai-schema",
       "com.google.mlkit:genai-schema-compiler",
       "com.google.mlkit:genai-prompt",
+      // ML Kit GenAI decision (Decision Lab), new in 1.0.25.
+      "com.google.mlkit:genai-decision",
       // AICore SDK.
       "com.google.ai.edge.aicore:aicore",
       // Firebase.
@@ -92,6 +94,7 @@ class PrivacyContractTest {
         "mlkit-genai-text-to-speech = { group = \"com.google.mlkit\", name = \"genai-text-to-speech\", version.ref = \"mlkitGenaiTextToSpeech\" }",
         "mlkit-genai-schema = { group = \"com.google.mlkit\", name = \"genai-schema\", version.ref = \"mlkitGenaiSchema\" }",
         "mlkit-genai-schema-compiler = { group = \"com.google.mlkit\", name = \"genai-schema-compiler\", version.ref = \"mlkitGenaiSchema\" }",
+        "mlkit-genai-decision = { group = \"com.google.mlkit\", name = \"genai-decision\", version.ref = \"mlkitGenaiDecision\" }",
         "play-services-oss-licenses = { module = \"com.google.android.gms:play-services-oss-licenses\", version.ref = \"playServicesOssLicenses\"}",
         "oss-licenses = {id = \"com.google.android.gms.oss-licenses-plugin\", version.ref = \"ossLicenses\"}",
         "google-services = { id = \"com.google.gms.google-services\", version.ref = \"googleService\" }",

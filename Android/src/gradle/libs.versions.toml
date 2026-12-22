@@ -1,5 +1,5 @@
 [versions]
-agp = "9.0.1"
+agp = "9.1.1"
 kotlin = "2.2.21"
 coreKtx = "1.15.0"
 junit = "4.13.2"
@@ -7,7 +7,7 @@ junitVersion = "1.2.1"
 espressoCore = "3.6.1"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.10.1"
-composeBom = "2026.02.00"
+composeBom = "2026.12.00"
 navigation = "2.8.9"
 serializationPlugin = "2.0.21"
 serializationJson = "1.7.3"
@@ -48,9 +48,10 @@ androidxPdf = "1.0.0-beta01"
 transportApi = "3.1.0"
 # PhoneAgent: used by SkillManager; previously arrived transitively through Firebase.
 documentfile = "1.1.0"
-# PhoneAgent, upstream sync 1.0.23: upstream's ML Kit GenAI libraries (common, speech recognition,
-# text-to-speech, schema and its compiler), XR "projected" and MediaPipe tasks-audio are not
-# declared here: the features that use them are out of the build (app/phoneagent-excluded-sources.txt).
+# PhoneAgent, upstream syncs 1.0.23 and 1.0.25: upstream's ML Kit GenAI libraries (common, speech
+# recognition, text-to-speech, schema and its compiler, decision), XR "projected" and MediaPipe
+# tasks-audio and tasks-decision are not declared here: the features that use them are out of the
+# build (app/phoneagent-excluded-sources.txt).
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

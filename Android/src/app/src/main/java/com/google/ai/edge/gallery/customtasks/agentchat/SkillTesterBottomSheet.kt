@@ -169,15 +169,17 @@ fun SkillTesterBottomSheet(agentTools: AgentTools, skill: Skill, onDismiss: () -
                     else SkillPaths.isSafeRelativeUrl(url))
                 ) {
                   val finalUrl = skill.getJsSkillWebviewUrl(url = url)
-                  MessageBodyWebview(
-                    message =
-                      ChatMessageWebView(
-                        url = finalUrl,
-                        iframe = webview.iframe == true,
-                        aspectRatio = 1.333f,
-                        allowNetwork = allowNetwork,
-                      )
-                  )
+                  if (finalUrl.isNotEmpty()) {
+                    MessageBodyWebview(
+                      message =
+                        ChatMessageWebView(
+                          url = finalUrl,
+                          iframe = webview.iframe == true,
+                          aspectRatio = 1.333f,
+                          allowNetwork = allowNetwork, // PhoneAgent fork
+                        )
+                    )
+                  }
                 }
               }
             }
@@ -198,13 +200,19 @@ fun SkillTesterBottomSheet(agentTools: AgentTools, skill: Skill, onDismiss: () -
               resultImage = null
               resultWebview = null
               // TODO(before launch)
-              val url = skill.getJsSkillUrl(scriptName = "")
+              val url = skill.getJsSkillUrl(scriptName = "index.html")
               if (url == null) {
                 error = "JS skill url not specified"
               } else if (skill.isRemote && !allowNetwork) {
                 error = "This skill is loaded from the internet. Turn on \"Allow network\" for it first."
               } else {
-                val action = CallJsToolAction(url = url, data = inputData, allowNetwork = allowNetwork)
+                val action =
+                  CallJsToolAction(
+                    url = url,
+                    data = inputData,
+                    skillName = skill.name,
+                    allowNetwork = allowNetwork, // PhoneAgent fork
+                  )
                 agentTools.sendToolAction(action)
                 val curResult = action.result.await()
 

@@ -64,6 +64,10 @@ class NoTelemetryTest {
         // MediaPipe's audio tasks (tasks-audio). tasks-core itself carries the audio classifier's
         // option messages (.../proto/), as it did before the sync; those are data, not audio code.
         "com/google/mediapipe/tasks/audio/",
+        // Upstream 1.0.25: MediaPipe's decision tasks, and the two screens that use them.
+        "com/google/mediapipe/tasks/decision/",
+        "com/google/ai/edge/gallery/customtasks/decisionlab/",
+        "com/google/ai/edge/gallery/customtasks/photocheck/",
       )
     fun isForbidden(name: String) =
       name.endsWith(".class") &&

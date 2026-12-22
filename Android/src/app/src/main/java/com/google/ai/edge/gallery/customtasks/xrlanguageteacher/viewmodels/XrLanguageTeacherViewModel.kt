@@ -57,6 +57,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.prepare
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.resolveNativeSpokenPhrases
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.speakSegments
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.stopTtsPlayback
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.session.XrLanguageTeacherLessonObserver
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.views.isTeacherSubsystemWarming
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.xr.XrGlassesManager
 import com.google.ai.edge.gallery.data.BuiltInTaskId
@@ -84,8 +85,10 @@ import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -381,7 +384,7 @@ constructor(
   }
 
   internal val sessionEpoch = AtomicLong(0L)
-  internal var activeInferenceJob: Job? = null
+  @Volatile internal var activeInferenceJob: Job? = null
   @Volatile internal var isConversationInitialized: Boolean = false
   @Volatile internal var hasPendingPreferencePrewarm: Boolean = false
   @Volatile internal var activeSessionModelName: String? = null
@@ -424,13 +427,17 @@ constructor(
   @Volatile internal var currentSessionStartTimestampMs: Long = 0L
   @Volatile internal var currentSessionImagePath: String? = null
 
-  internal var prepareSpeechJob: Job? = null
-  internal var prepareTtsJob: Job? = null
+  @Volatile internal var prepareSpeechJob: Job? = null
+  @Volatile internal var prepareTtsJob: Job? = null
   internal var asrRecordingJob: Job? = null
   internal val asrSessionEpoch = AtomicLong(0L)
   @Volatile internal var isStoppingAsr: Boolean = false
+  /**
+   * Whether `onAsrRecordingStarted` fired for the current ASR recording, to pair `onAsrFinished`.
+   */
+  internal val isAsrObserverRecording = AtomicBoolean(false)
 
-  internal var ttsPlaybackJob: Job? = null
+  @Volatile internal var ttsPlaybackJob: Job? = null
   internal val ttsPlaybackEpoch = AtomicLong(0L)
   /**
    * Snapshot of [ttsPlaybackEpoch] recorded when [releaseTeacherModelForGame] is requested, so the
@@ -447,6 +454,12 @@ constructor(
    * The TTS (model, language, voice) combinations prepared so far, to skip preparing them again.
    */
   internal val preparedTtsKeys = PreparedTtsKeys()
+  /**
+   * The TTS model whose engine failed because it lost its connection to the service that speaks for
+   * it, while the engine is reported as failed, or `null`. The next `prepareTtsEngine` reconnects
+   * that engine first.
+   */
+  internal val ttsServiceConnectionLostModelId = AtomicReference<String?>(null)
   /** The thinking fillers synthesized ahead of time for the current voice. */
   internal val presynthesizedFillers = PresynthesizedFillerCache()
   /** The Study game prompt words synthesized ahead of time for the current round's voice. */
@@ -469,18 +482,56 @@ constructor(
   /** The TTS engine [fillerPresynthesisJob] synthesizes with. */
   @Volatile internal var fillerPresynthesisService: TtsService? = null
   /**
-   * Whether a Pass 2 inference is generating. Its job returns as soon as the inference starts, and
-   * `isExtractingCard` clears early on a null card, so neither tells when the engine is free.
+   * The [sessionEpoch] of the Pass 2 inference currently generating, or `0L` when none is in
+   * flight. Its job returns as soon as the inference starts, and `isExtractingCard` clears early on
+   * a null card, so neither tells when the engine is free.
    */
-  @Volatile internal var isPass2InFlight: Boolean = false
+  internal val pass2InFlightEpoch = AtomicLong(0L)
+  /** Tracks all background lesson work for [awaitLessonIdle] without polling. */
+  internal val pendingWork = XrLanguageTeacherPendingWork()
+  /** Active [PendingWorkHandle] for async Pass 1 native inference, if in flight. */
+  internal val activePass1Work = AtomicReference<PendingWorkHandle?>(null)
+  /** Active [PendingWorkHandle] for async Pass 2 native inference, if in flight. */
+  internal val activePass2Work = AtomicReference<PendingWorkHandle?>(null)
   /** The thinking filler spoken last, so the next turn picks another one. */
   @Volatile internal var lastFillerText: String? = null
+
+  /** The observers of the lesson's stages, notified by [notifyLessonObservers]. */
+  internal val lessonObservers = CopyOnWriteArrayList<XrLanguageTeacherLessonObserver>()
+  /**
+   * The [sessionEpoch] of the turn reported to [lessonObservers] that hasn't ended yet, or
+   * `NO_OBSERVED_TURN`. Tied to the turn, so a late callback of an earlier turn can't end the next
+   * one.
+   */
+  internal val observedTurnEpoch = AtomicLong(NO_OBSERVED_TURN)
+  /**
+   * Held while notifying [lessonObservers], so a turn's stage check and its notification can't
+   * interleave with another thread ending the turn.
+   */
+  internal val lessonObserverLock = Any()
+
+  /** Starts telling [observer] the stages of this ViewModel's lessons. */
+  fun addLessonObserver(observer: XrLanguageTeacherLessonObserver) {
+    lessonObservers.addIfAbsent(observer)
+  }
+
+  /** Stops telling [observer] the stages of this ViewModel's lessons. */
+  fun removeLessonObserver(observer: XrLanguageTeacherLessonObserver) {
+    lessonObservers.remove(observer)
+  }
 
   /** Coordinates HUD greeting surfacing across session resets and preference updates. */
   internal val hudController = XrLanguageTeacherHudController()
 
   /** Whether camera access is currently denied or not yet granted on the Camera tab. */
   @Volatile internal var isCameraAccessDenied: Boolean = false
+
+  /**
+   * Whether lesson turns, idle thinking-filler pre-synthesis, and session greetings speak via TTS.
+   * Defaults to `true`; set to `false` for silent LLM-only evaluation runs (note `speakReply` still
+   * runs when called directly).
+   */
+  @Volatile var ttsEnabled: Boolean = true
 
   /**
    * Updates whether camera access is denied (or not yet granted) on the Camera tab, stopping any
@@ -887,6 +938,7 @@ constructor(
    * the native language, or English when the TTS engine had no native-language voice.
    */
   fun playSessionGreeting() {
+    if (!ttsEnabled) return
     if (isCameraAccessDenied && !_uiState.value.isSessionActive) return
     val greeting = _uiState.value.sessionGreetingLine ?: return
     if (greeting.text.isBlank()) return

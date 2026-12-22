@@ -19,8 +19,13 @@ package com.google.ai.edge.gallery.ui.common
 // import androidx.compose.ui.tooling.preview.Preview
 // import com.google.ai.edge.gallery.ui.preview.MODEL_TEST1
 // import com.google.ai.edge.gallery.ui.theme.GalleryTheme
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -49,11 +54,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -85,6 +96,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,13 +111,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.Hyphens
@@ -116,8 +131,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.BooleanSwitchConfig
 import com.google.ai.edge.gallery.data.BottomSheetSelectorConfig
@@ -129,6 +147,7 @@ import com.google.ai.edge.gallery.data.LabelConfig
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.NumberSliderConfig
 import com.google.ai.edge.gallery.data.SegmentedButtonConfig
+import com.google.ai.edge.gallery.data.TextInputConfig
 import com.google.ai.edge.gallery.data.ValueType
 import com.google.ai.edge.gallery.ui.modelmanager.ConfigAsrSectionUiState
 import com.google.ai.edge.gallery.ui.modelmanager.ConfigAudioLanguageDropdownUiState
@@ -168,8 +187,11 @@ private val TAB_LABEL_VERTICAL_PADDING = 8.dp
 /** Floor font size for config dialog tab titles before allowing two-line wrapping. */
 private val TAB_TITLE_MIN_FONT_SIZE = 12.sp
 
-/** Step size when auto-sizing config dialog tab titles down from [TextStyle.fontSize]. */
+/** Step size when auto-sizing config dialog tab titles down from the text style's font size. */
 private const val TAB_TITLE_FONT_STEP_SP = 0.5f
+
+/** Gap between footer actions, horizontally within a row and vertically between stacked rows. */
+private val FOOTER_ACTION_SPACING = 8.dp
 
 private const val TAG = "AGConfigDialog"
 
@@ -320,51 +342,113 @@ fun ConfigDialog(
         }
       }
 
-      // Footer action bar: Restore default on the left, Cancel and OK on the right.
-      Row(
+      ConfigDialogFooter(
+        onRestoreDefault = {
+          when (selectedTab) {
+            ConfigTab.MODEL_CONFIGS -> {
+              for (config in configs) {
+                values[config.key.label] = config.defaultValue
+              }
+            }
+            ConfigTab.SYSTEM_PROMPT -> {
+              systemPrompt = defaultSystemPrompt
+            }
+            ConfigTab.AUDIO -> {
+              audioActions.onRestoreDefaults()
+            }
+          }
+        },
+        onCancel = requestDismiss,
+        onOk = {
+          Log.d(TAG, "Values from dialog: $values")
+          onOk(values.toMap(), savedSystemPrompt, systemPrompt)
+        },
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        OutlinedButton(
-          onClick = {
-            when (selectedTab) {
-              ConfigTab.MODEL_CONFIGS -> {
-                for (config in configs) {
-                  values[config.key.label] = config.defaultValue
-                }
-              }
-              ConfigTab.SYSTEM_PROMPT -> {
-                systemPrompt = defaultSystemPrompt
-              }
-              ConfigTab.AUDIO -> {
-                audioActions.onRestoreDefaults()
-              }
-            }
-          },
-          contentPadding = SMALL_BUTTON_CONTENT_PADDING,
-        ) {
-          Text(stringResource(R.string.restore_default))
-        }
+        okBtnLabel = okBtnLabel,
+        showCancel = showCancel,
+      )
+    }
+  }
+}
 
-        Row(
-          horizontalArrangement = Arrangement.End,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          if (showCancel) {
-            TextButton(onClick = requestDismiss) { Text(stringResource(R.string.cancel)) }
-            Spacer(modifier = Modifier.width(8.dp))
+/**
+ * The config dialog's footer: Restore default on the start side, and Cancel and OK on the end side.
+ * Restore default moves onto its own row when the buttons don't all fit on one row, so long
+ * translations and large font scales never squeeze Cancel or OK.
+ */
+@VisibleForTesting
+@Composable
+internal fun ConfigDialogFooter(
+  onRestoreDefault: () -> Unit,
+  onCancel: () -> Unit,
+  onOk: () -> Unit,
+  modifier: Modifier = Modifier,
+  okBtnLabel: String = stringResource(R.string.ok),
+  showCancel: Boolean = true,
+) {
+  FooterActionBar(
+    modifier = modifier,
+    leadingAction = {
+      OutlinedButton(onClick = onRestoreDefault, contentPadding = SMALL_BUTTON_CONTENT_PADDING) {
+        Text(stringResource(R.string.restore_default), textAlign = TextAlign.Center)
+      }
+    },
+    trailingActions = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showCancel) {
+          // Weighted so OK is measured first and Cancel takes the remaining width.
+          TextButton(onClick = onCancel, modifier = Modifier.weight(1f, fill = false)) {
+            Text(stringResource(R.string.cancel), textAlign = TextAlign.Center)
           }
-
-          Button(
-            onClick = {
-              Log.d(TAG, "Values from dialog: $values")
-              onOk(values.toMap(), savedSystemPrompt, systemPrompt)
-            }
-          ) {
-            Text(okBtnLabel)
-          }
+          Spacer(modifier = Modifier.width(FOOTER_ACTION_SPACING))
         }
+        Button(onClick = onOk) { Text(okBtnLabel) }
+      }
+    },
+  )
+}
+
+/**
+ * Lays out a dialog footer with [leadingAction] on the start side and [trailingActions] on the end
+ * side of one row. When both don't fit on one row at their single-line width (long translations or
+ * large font scales), [leadingAction] moves onto its own start-aligned row above end-aligned
+ * [trailingActions].
+ *
+ * [trailingActions] is always measured first with the full width, so the primary actions are never
+ * squeezed by [leadingAction]. Each slot must emit exactly one layout node.
+ */
+@Composable
+private fun FooterActionBar(
+  leadingAction: @Composable () -> Unit,
+  trailingActions: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Layout(contents = listOf(leadingAction, trailingActions), modifier = modifier) {
+    (leadingMeasurables, trailingMeasurables),
+    constraints ->
+    val leadingMeasurable = leadingMeasurables.single()
+    val spacingPx = FOOTER_ACTION_SPACING.roundToPx()
+    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+    val trailing = trailingMeasurables.single().measure(looseConstraints)
+    val leadingWidth = leadingMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+    val rowWidth = leadingWidth + spacingPx + trailing.width
+    val leading = leadingMeasurable.measure(looseConstraints)
+
+    if (!constraints.hasBoundedWidth || rowWidth <= constraints.maxWidth) {
+      val width = if (constraints.hasBoundedWidth) constraints.maxWidth else rowWidth
+      val height = constraints.constrainHeight(maxOf(leading.height, trailing.height))
+      layout(width, height) {
+        leading.placeRelative(x = 0, y = (height - leading.height) / 2)
+        trailing.placeRelative(x = width - trailing.width, y = (height - trailing.height) / 2)
+      }
+    } else {
+      val height = constraints.constrainHeight(leading.height + spacingPx + trailing.height)
+      layout(constraints.maxWidth, height) {
+        leading.placeRelative(x = 0, y = 0)
+        trailing.placeRelative(
+          x = constraints.maxWidth - trailing.width,
+          y = leading.height + spacingPx,
+        )
       }
     }
   }
@@ -378,6 +462,11 @@ fun ConfigEditorsPanel(configs: List<Config>, values: SnapshotStateMap<String, A
       // Label.
       is LabelConfig -> {
         LabelRow(config = config, values = values)
+      }
+
+      // Single-line text input.
+      is TextInputConfig -> {
+        TextInputRow(config = config, values = values)
       }
 
       // Number slider.
@@ -423,6 +512,91 @@ fun LabelRow(config: LabelConfig, values: SnapshotStateMap<String, Any>) {
         ""
       }
     Text(label, style = MaterialTheme.typography.bodyMedium)
+  }
+}
+
+private class TextFieldSyncState(var lastSyncedText: String)
+
+private val SingleLineNewlineStripper = InputTransformation {
+  if (asCharSequence().none { it == '\n' || it == '\r' }) return@InputTransformation
+  var selStart = selection.start
+  var selEnd = selection.end
+  for (index in length - 1 downTo 0) {
+    val ch = charAt(index)
+    if (ch == '\n' || ch == '\r') {
+      replace(index, index + 1, "")
+      if (index < selStart) selStart--
+      if (index < selEnd) selEnd--
+    }
+  }
+  selection = TextRange(selStart.coerceIn(0, length), selEnd.coerceIn(0, length))
+}
+
+/**
+ * Single-line text editor row backed by [TextInputConfig], updating [values] keyed by
+ * `config.key.label` as the user types while stripping embedded newlines.
+ */
+@Composable
+fun TextInputRow(config: TextInputConfig, values: SnapshotStateMap<String, Any>) {
+  val focusManager = LocalFocusManager.current
+  var isFocused by remember { mutableStateOf(false) }
+  val key = config.key.label
+  val currentValue =
+    ((values[key] as? String) ?: config.defaultValue).filterNot { it == '\n' || it == '\r' }
+  val textFieldState = remember(key, values) { TextFieldState(initialText = currentValue) }
+  val syncState = remember(key, values) { TextFieldSyncState(lastSyncedText = currentValue) }
+
+  LaunchedEffect(textFieldState, values, key, currentValue) {
+    if (currentValue != syncState.lastSyncedText) {
+      syncState.lastSyncedText = currentValue
+      if (textFieldState.text.toString() != currentValue) {
+        textFieldState.setTextAndPlaceCursorAtEnd(currentValue)
+      }
+    }
+  }
+
+  LaunchedEffect(textFieldState, values, key) {
+    snapshotFlow { textFieldState.text.toString() }
+      .collect { text ->
+        syncState.lastSyncedText = text
+        if (values[key] != text) {
+          values[key] = text
+        }
+      }
+  }
+
+  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text(stringResource(config.key.labelRes), style = MaterialTheme.typography.titleSmall)
+    BasicTextField(
+      state = textFieldState,
+      inputTransformation = SingleLineNewlineStripper,
+      lineLimits = TextFieldLineLimits.SingleLine,
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+      onKeyboardAction = { focusManager.clearFocus() },
+      textStyle =
+        MaterialTheme.typography.bodyMedium.copy(
+          color = MaterialTheme.colorScheme.onSurface,
+          lineHeight = TextUnit.Unspecified,
+        ),
+      cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+      modifier = Modifier.fillMaxWidth().onFocusChanged { isFocused = it.isFocused },
+      decorator = { innerTextField ->
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color =
+                  if (isFocused) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.outline,
+                shape = RoundedCornerShape(4.dp),
+              )
+              .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+          innerTextField()
+        }
+      },
+    )
   }
 }
 
@@ -526,7 +700,11 @@ fun NumberSliderRow(config: NumberSliderConfig, values: SnapshotStateMap<String,
             values[config.key.label] = minOf(maxOf(floatValue, config.sliderMin), config.sliderMax)
           }
         },
-        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface),
+        textStyle =
+          MaterialTheme.typography.bodyMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            lineHeight = TextUnit.Unspecified,
+          ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
       ) { innerTextField ->
         Box(
@@ -768,12 +946,31 @@ fun BottomSheetSelectorRow(
   }
 }
 
+/**
+ * Launches Speech Services by Google's (`com.google.android.tts`) Text-to-Speech voice data
+ * installer activity safely.
+ *
+ * Scoped explicitly to [SpeechServicesVersion.PACKAGE_NAME] so Android never launches a third-party
+ * or OEM TTS installer, and guarded with `resolveActivity` + `runCatching` so devices without
+ * Speech Services by Google never crash.
+ */
+object AndroidTtsInstallLauncher {
+  // AndroidManifest.xml declares `<queries>` for ACTION_INSTALL_TTS_DATA and
+  // `com.google.android.tts`, which is invisible to per-library Android Lint analysis.
+  @SuppressLint("QueryPermissionsNeeded")
+  fun launch(context: Context) {
+    // PhoneAgent fork: nothing. The voice features are out of the build, so the Audio tab that calls
+    // this is never shown, and Google's speech app is never opened.
+  }
+}
+
 @Composable
 internal fun AudioSettingsPanel(
   uiState: ConfigAudioTabUiState,
   actions: ConfigAudioTabActions,
   modifier: Modifier = Modifier,
 ) {
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { actions.onRefreshSystemSpeechSupport() }
   Column(
     modifier = modifier.verticalScroll(rememberScrollState()),
     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -851,7 +1048,9 @@ private fun AsrAudioSection(uiState: ConfigAsrSectionUiState, actions: ConfigAud
       dropdown = languageDropdown,
       onSelectLanguage = actions.onSelectAsrLanguage,
       onDownloadLanguagePack = actions.onDownloadLanguagePack,
+      onDownloadSystemAsrLanguagePack = actions.onDownloadSystemAsrLanguagePack,
       onDropdownExpanded = actions.onLanguageDropdownExpanded,
+      onRefreshSystemSpeechSupport = actions.onRefreshSystemSpeechSupport,
     )
   }
 
@@ -941,8 +1140,19 @@ private fun TtsAudioSection(uiState: ConfigTtsSectionUiState, actions: ConfigAud
       dropdown = languageDropdown,
       onSelectLanguage = actions.onSelectTtsLanguage,
       onDownloadLanguagePack = actions.onDownloadLanguagePack,
+      onDownloadSystemAsrLanguagePack = actions.onDownloadSystemAsrLanguagePack,
       onDropdownExpanded = actions.onLanguageDropdownExpanded,
+      onRefreshSystemSpeechSupport = actions.onRefreshSystemSpeechSupport,
     )
+  }
+
+  if (uiState.showMissingOfflineVoiceBanner) {
+    MissingOfflineVoiceBanner(languageCode = uiState.missingOfflineVoiceLanguageCode)
+  } else if (uiState.showInstallOfflineVoicesAction) {
+    val context = LocalContext.current
+    OutlinedButton(onClick = { AndroidTtsInstallLauncher.launch(context) }) {
+      Text(text = stringResource(R.string.tts_config_install_voice_button))
+    }
   }
 
   // 4. TTS voice dropdown.
@@ -1084,20 +1294,77 @@ private fun modelItemStatusSubtitle(status: ConfigAudioModelItemStatus): String?
   }
 
 @Composable
+private fun MissingOfflineVoiceBanner(languageCode: String?) {
+  val context = LocalContext.current
+  val languageDisplayName =
+    remember(languageCode) {
+      languageCode?.takeIf { it.isNotBlank() }?.let(::formatLanguageDisplayName)
+    }
+  val message =
+    if (languageDisplayName != null) {
+      stringResource(R.string.tts_config_missing_offline_voice_banner, languageDisplayName)
+    } else {
+      stringResource(R.string.tts_config_missing_offline_voice_banner_generic)
+    }
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(MaterialTheme.colorScheme.errorContainer)
+        .padding(12.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+      Icon(
+        imageVector = Icons.Rounded.Warning,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+      )
+    }
+    OutlinedButton(onClick = { AndroidTtsInstallLauncher.launch(context) }) {
+      Text(text = stringResource(R.string.tts_config_install_voice_button))
+    }
+  }
+}
+
+@Composable
 private fun AudioLanguageDropdownSection(
   dropdown: ConfigAudioLanguageDropdownUiState,
   onSelectLanguage: (String) -> Unit,
   onDownloadLanguagePack: (model: Model, languageCode: String) -> Unit,
+  onDownloadSystemAsrLanguagePack: (languageCode: String) -> Unit = {},
   onDropdownExpanded: (Model) -> Unit,
+  onRefreshSystemSpeechSupport: () -> Unit = {},
 ) {
   if (!dropdown.isSelectionEnabled) {
     val model = dropdown.model
     LanguagePacksPanel(
       modelName = model?.name ?: SYSTEM_ASR_LANGUAGES_KEY,
       languages = dropdown.toSupportedLanguagesUiState(),
-      onExpanded = { model?.let(onDropdownExpanded) },
-      onDownloadLanguage = { code -> model?.let { onDownloadLanguagePack(it, code) } },
-      onRetryLanguage = { model?.let(onDropdownExpanded) },
+      onExpanded = {
+        model?.let(onDropdownExpanded)
+        if (dropdown.isSystemAsr || dropdown.isSystemTts) {
+          onRefreshSystemSpeechSupport()
+        }
+      },
+      onDownloadLanguage = { code ->
+        when {
+          model != null -> onDownloadLanguagePack(model, code)
+          dropdown.isSystemAsr -> onDownloadSystemAsrLanguagePack(code)
+        }
+      },
+      onRetryLanguage = {
+        model?.let(onDropdownExpanded)
+        if (dropdown.isSystemAsr || dropdown.isSystemTts) {
+          onRefreshSystemSpeechSupport()
+        }
+      },
       onSelectLanguage = onSelectLanguage,
       description = dropdown.description?.let { resolveAudioText(it) },
       showTopDivider = false,
@@ -1137,6 +1404,9 @@ private fun AudioLanguageDropdownSection(
             val willExpand = !expanded
             if (willExpand) {
               dropdown.model?.let(onDropdownExpanded)
+              if (dropdown.isSystemAsr || dropdown.isSystemTts) {
+                onRefreshSystemSpeechSupport()
+              }
             }
             expanded = willExpand
           }
@@ -1169,10 +1439,16 @@ private fun AudioLanguageDropdownSection(
             remember(item.languageCode) { formatLanguageDisplayName(item.languageCode) }
           val isCurrent = item.isSelected
           val statusLine =
-            if (dropdown.supportsPerLanguageDownload) {
-              languageItemStatusSubtitle(item.packStatus)
-            } else {
-              null
+            when {
+              item.isOfflineVoiceMissing ->
+                stringResource(R.string.tts_config_offline_voice_missing_status)
+              dropdown.showOfflineVoiceAvailability -> stringResource(R.string.model_status_ready)
+              dropdown.supportsPerLanguageDownload ->
+                languageItemStatusSubtitle(
+                  status = item.packStatus,
+                  showInstalledText = dropdown.isSystemAsr,
+                )
+              else -> null
             }
           DropdownMenuItem(
             modifier =
@@ -1204,6 +1480,7 @@ private fun AudioLanguageDropdownSection(
                       when {
                         item.packStatus == LanguagePackUiStatus.Failed ->
                           MaterialTheme.colorScheme.error
+                        item.isOfflineVoiceMissing -> MaterialTheme.colorScheme.error
                         isCurrent -> MaterialTheme.colorScheme.onSecondaryContainer
                         item.isSelectable -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> disabledContentColor
@@ -1215,14 +1492,20 @@ private fun AudioLanguageDropdownSection(
               }
             },
             trailingIcon = {
-              LanguagePackStatusControl(
-                status = item.packStatus,
-                languageDisplayName = languageName,
-                onDownload = {
-                  dropdown.model?.let { model -> onDownloadLanguagePack(model, item.languageCode) }
-                },
-                showInstalledBadge = true,
-              )
+              if (!item.isOfflineVoiceMissing) {
+                LanguagePackStatusControl(
+                  status = item.packStatus,
+                  languageDisplayName = languageName,
+                  onDownload = {
+                    val model = dropdown.model
+                    when {
+                      model != null -> onDownloadLanguagePack(model, item.languageCode)
+                      dropdown.isSystemAsr -> onDownloadSystemAsrLanguagePack(item.languageCode)
+                    }
+                  },
+                  showInstalledBadge = true,
+                )
+              }
             },
             enabled = item.isSelectable,
             onClick = {
@@ -1238,7 +1521,10 @@ private fun AudioLanguageDropdownSection(
 }
 
 @Composable
-private fun languageItemStatusSubtitle(status: LanguagePackUiStatus): String? =
+private fun languageItemStatusSubtitle(
+  status: LanguagePackUiStatus,
+  showInstalledText: Boolean = false,
+): String? =
   languagePackStatusText(status)
     ?: when (status) {
       LanguagePackUiStatus.Downloadable -> stringResource(R.string.model_status_not_downloaded)
@@ -1247,8 +1533,9 @@ private fun languageItemStatusSubtitle(status: LanguagePackUiStatus): String? =
       LanguagePackUiStatus.Unavailable ->
         stringResource(R.string.supplementary_language_not_offered)
       LanguagePackUiStatus.Checking -> stringResource(R.string.supplementary_status_checking)
-      LanguagePackUiStatus.Failed,
-      LanguagePackUiStatus.Installed -> null
+      LanguagePackUiStatus.Installed ->
+        if (showInstalledText) stringResource(R.string.tts_language_pack_installed) else null
+      LanguagePackUiStatus.Failed -> null
     }
 
 @Composable

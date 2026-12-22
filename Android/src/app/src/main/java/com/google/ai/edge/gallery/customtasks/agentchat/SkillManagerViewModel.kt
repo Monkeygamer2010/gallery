@@ -35,12 +35,15 @@ import com.google.ai.edge.gallery.data.AllowedSkill
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.proto.Skill
+import com.google.ai.edge.gallery.skills.ConversationSkillsProvider
 import com.google.ai.edge.gallery.skills.SkillManager
+import com.google.ai.edge.gallery.skills.SkillSessionSelection
 import com.google.ai.edge.gallery.skills.getJsSkillUrl
 import com.google.ai.edge.gallery.skills.getJsSkillWebviewUrl
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -184,10 +187,10 @@ class SkillManagerViewModel @Inject constructor(val skillManager: SkillManager) 
   }
 
   /**
-   * Checks if a local skill with the given [directoryUri] already exists in the app's internal
-   * storage.
+   * Checks if a non-built-in skill with the same name as the skill defined in [directoryUri]'s
+   * `SKILL.md` file already exists.
    */
-  fun checkLocalSkillExisted(directoryUri: Uri): Boolean {
+  suspend fun checkLocalSkillExisted(directoryUri: Uri): Boolean {
     return skillManager.checkLocalSkillExisted(directoryUri)
   }
 
@@ -195,19 +198,19 @@ class SkillManagerViewModel @Inject constructor(val skillManager: SkillManager) 
    * Checks if a built-in skill with the same name as the skill defined in the provided
    * [directoryUri]'s SKILL.md file already exists.
    */
-  fun checkBuiltInSkillExistedForImportedSkill(directoryUri: Uri): Boolean {
+  suspend fun checkBuiltInSkillExistedForImportedSkill(directoryUri: Uri): Boolean {
     return skillManager.checkBuiltInSkillExistedForImportedSkill(directoryUri)
   }
 
   fun validateAndAddSkillFromLocalImport(
-    onSuccess: () -> Unit,
+    directoryUri: Uri? = _uiState.value.importDirectoryUri,
+    onSuccess: (Skill) -> Unit,
     onValidationError: (error: String) -> Unit,
   ) {
     // Set validation state to true and clear any previous errors.
     setValidating(true)
     setValidationError(null)
 
-    val directoryUri = _uiState.value.importDirectoryUri
     if (directoryUri == null) {
       setValidating(false)
       val error = "No directory URI set."
@@ -218,10 +221,12 @@ class SkillManagerViewModel @Inject constructor(val skillManager: SkillManager) 
 
     viewModelScope.launch {
       try {
-        val unused =
+        val importedSkill =
           skillManager.addSkillFromLocalImport(directoryUri, _uiState.value.featuredSkills)
         syncSkillsFromManager()
-        onSuccess()
+        onSuccess(importedSkill)
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         val error = e.message ?: "Failed to import local skill"
         setValidationError(error)
@@ -274,6 +279,89 @@ class SkillManagerViewModel @Inject constructor(val skillManager: SkillManager) 
   fun setAllSkillsSelected(selected: Boolean) {
     skillManager.setAllSkillsSelected(selected)
     syncSkillsFromManager()
+  }
+
+  /**
+   * Updates [skillState]'s enabled state in both the active session snapshot (when pinned) and
+   * global [SkillManager] preferences without flipping `userModifiedSelection` on an already
+   * globally disabled session-only skill.
+   */
+  fun setSkillEnabled(
+    skillState: SkillState,
+    enabled: Boolean,
+    sessionSkillNames: Set<String>?,
+    onSessionSkillNamesChanged: (Set<String>?) -> Unit,
+  ) {
+    if (sessionSkillNames == null) {
+      setSkillSelected(skillState, enabled)
+      return
+    }
+    val key = ConversationSkillsProvider.sessionKey(skillState.skill.name)
+    if (enabled) {
+      if (key.isNotEmpty()) {
+        onSessionSkillNamesChanged(sessionSkillNames + key)
+      }
+      setSkillSelected(skillState, true)
+    } else {
+      onSessionSkillNamesChanged(sessionSkillNames - key)
+      val isGloballySelected =
+        uiState.value.skills
+          .firstOrNull { ConversationSkillsProvider.sessionKey(it.skill.name) == key }
+          ?.skill
+          ?.selected ?: skillState.skill.selected
+      if (isGloballySelected) {
+        setSkillSelected(skillState, false)
+      }
+    }
+  }
+
+  /** Enables or disables all skills globally and in the active session snapshot if pinned. */
+  fun setAllSkillsEnabled(
+    enabled: Boolean,
+    sessionSkillNames: Set<String>?,
+    onSessionSkillNamesChanged: (Set<String>?) -> Unit,
+  ) {
+    setAllSkillsSelected(selected = enabled)
+    if (sessionSkillNames != null) {
+      val updated =
+        if (enabled) {
+          SkillSessionSelection.sessionKeys(uiState.value.skills.map { it.skill })
+        } else {
+          emptySet()
+        }
+      onSessionSkillNamesChanged(updated)
+    }
+  }
+
+  /** Deletes [name] globally and removes it from the active session snapshot if pinned. */
+  fun deleteSkill(
+    name: String,
+    sessionSkillNames: Set<String>?,
+    onSessionSkillNamesChanged: (Set<String>?) -> Unit,
+  ) {
+    deleteSkill(name = name)
+    if (sessionSkillNames != null) {
+      val key = ConversationSkillsProvider.sessionKey(name)
+      if (key in sessionSkillNames) {
+        onSessionSkillNamesChanged(sessionSkillNames - key)
+      }
+    }
+  }
+
+  /** Deletes [names] globally and removes them from the active session snapshot if pinned. */
+  fun deleteSkills(
+    names: Set<String>,
+    sessionSkillNames: Set<String>?,
+    onSessionSkillNamesChanged: (Set<String>?) -> Unit,
+  ) {
+    deleteSkills(names)
+    if (sessionSkillNames != null) {
+      val keysToRemove = names.mapTo(hashSetOf()) { ConversationSkillsProvider.sessionKey(it) }
+      val updated = sessionSkillNames - keysToRemove
+      if (updated.size != sessionSkillNames.size) {
+        onSessionSkillNamesChanged(updated)
+      }
+    }
   }
 
   fun getSelectedSkills(): List<Skill> {
